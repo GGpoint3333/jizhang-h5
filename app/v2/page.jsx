@@ -14,8 +14,9 @@ const toCent=(value)=>{const s=String(value).trim();return /^\d+(?:\.\d{1,2})?$/
 export default function V2Page() {
   const {user,loaded}=useSession();
   const [projects,setProjects]=useState([]),[projectId,setProjectId]=useState(0),[candidate,setCandidate]=useState(blank());
-  const [draft,setDraft]=useState(null),[pending,setPending]=useState([]),[facts,setFacts]=useState([]);
+  const [draft,setDraft]=useState(null),[pending,setPending]=useState([]),[facts,setFacts]=useState([]),[documents,setDocuments]=useState([]);
   const [moneyInput,setMoneyInput]=useState({cost:'',paid:'',unit:'',settle:'',old:'',prepay:''});
+  const [lineTexts,setLineTexts]=useState({});
   const [sourceText,setSourceText]=useState(''),[kind,setKind]=useState('purchase'),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const [question,setQuestion]=useState(null);
   const recorderRef=useRef(null),streamRef=useRef(null),scopeRef=useRef({projectId:0,userId:null}),extractSeq=useRef(0);
@@ -28,7 +29,8 @@ export default function V2Page() {
     ? '请填写大于零的数量，最多两位小数。' : !candidate.unit?.trim() ? '请填写数量单位。' : '';
   const lineError=candidate.items?.some(line=>!line.item?.trim()||!purchaseQuantity.safeParse(line.quantity).success||!line.unit?.trim()||!line.costCent||
     (line.buyUnitCent!==null&&Math.round(Number(line.quantity)*line.buyUnitCent)!==line.costCent));
-  const invalidMoney=['paid',...(candidate.items?[]:['cost','unit','settle'])].some((key)=>moneyInput[key]!==''&&toCent(moneyInput[key])===null);
+  const invalidMoney=['paid',...(candidate.items?[]:['cost','unit','settle'])].some((key)=>moneyInput[key]!==''&&toCent(moneyInput[key])===null)||
+    Object.values(lineTexts).some(raw=>raw!==''&&toCent(raw)===null);
   const call=async(action,input)=>{setBusy(true);setError('');try{return await api('/api/v2',{method:'POST',body:{action,input}})}catch(e){setError(e.message||String(e));throw e}finally{setBusy(false)}};
   useEffect(()=>{if(!loaded||!user)return;api('/api/v2?resource=projects').then((r)=>{setProjects(r.projects||[]);
     if(r.projects?.length){setProjectId(r.projects[0].id);setCandidate(blank(r.projects[0].id));setKind(r.projects[0].role==='employee'?'reimbursement':'purchase');}}).catch((e)=>setError(e.message||String(e)))},[loaded,user?.id]);
@@ -59,7 +61,7 @@ export default function V2Page() {
   };
   const refresh=async(pid=projectId)=>{
     if(!pid)return;
-    const q=await call('query',{projectId:pid,metric:'items',item:null});setFacts(q.items||[]);
+    const q=await call('query',{projectId:pid,metric:'items',item:null});setFacts(q.items||[]);setDocuments(q.documents||[]);
     if(projects.find((p)=>p.id===pid)?.role==='finance') {
       const r=await api(`/api/v2?resource=pending&projectId=${pid}`);setPending(r.drafts||[]);
     }
@@ -69,20 +71,32 @@ export default function V2Page() {
     buyUnitCent:items[0].buyUnitCent,settlementReferenceCent:items[0].settlementReferenceCent,recipient:items[0].recipient,
     costCent:items.reduce((s,line)=>s+(line.costCent||0),0)});
   const changeLine=(index,key,value)=>setCandidate(c=>withLines(c,c.items.map((line,i)=>i===index?{...line,[key]:value}:line)));
+  const editLineMoney=(i,key,raw)=>{
+    const textKey=`${i}:${key}`;setLineTexts(prev=>({...prev,[textKey]:raw}));
+    const parsed=raw===''?null:toCent(raw);
+    if(parsed!==null||raw==='')changeLine(i,key,parsed??(key==='costCent'?0:null));
+  };
+  const lineMoney=(i,key,value)=>lineTexts[`${i}:${key}`]??yuan(value);
+  const settleLineMoney=(i,key)=>setLineTexts(prev=>{const next={...prev};
+    if(next[`${i}:${key}`]===''||toCent(next[`${i}:${key}`])!==null)delete next[`${i}:${key}`];return next});
   const addLine=()=>setCandidate(c=>withLines(c,[...(c.items||[{item:c.item,quantity:c.quantity,unit:c.unit,buyUnitCent:c.buyUnitCent,
     costCent:c.costCent,settlementReferenceCent:c.settlementReferenceCent,recipient:c.recipient}]),
     {item:'',quantity:'1',unit:'个',buyUnitCent:null,costCent:0,settlementReferenceCent:null,recipient:null}]));
-  const removeLine=index=>setCandidate(c=>{const items=c.items.filter((_,i)=>i!==index);return items.length>1?withLines(c,items):
-    {...withLines(c,items),items:undefined}});
+  const removeLine=index=>{const line=candidate.items[index];const reason=sourceText?window.prompt(`删除「${line.item}」的原因（将随草稿保存）`):null;
+    if(sourceText&&(!reason||reason.trim().length<2))return;
+    setLineTexts({});setCandidate(c=>{const items=c.items.filter((_,i)=>i!==index);
+      const next=withLines(c,items);return {...next,items:items.length>1?items:undefined,
+        omittedItems:sourceText?[...(c.omittedItems||[]),{item:line.item,reason:reason.trim()}]:c.omittedItems};});};
   const create=async()=>{if(candidate.projectId!==projectId||question?.field==='items'||question?.field==='projectId'||lineError)return;
     try{const r=await call('create',{kind,candidate,sourceText:sourceText||null});setDraft(r)}catch{}};
   const save=async()=>{if(!draft)return;try{const r=await call('edit',{draftId:draft.draftId,expectedRevision:draft.revision,candidate});setDraft(r);setConflict(null)}catch(e){
     if(e.status===409)try{const remote=await api(`/api/v2?resource=draft&id=${draft.draftId}`);setConflict({local:candidate,remote});setError('版本已变化，请比较本页输入与服务端版本后选择。')}catch{}
     else setError(e.status?'保存失败：'+e.message:'网络失败：本页输入已保留，请恢复网络后重试。');
   }};
-  const chooseRemote=()=>{if(!conflict)return;setDraft(conflict.remote);setCandidate(conflict.remote.candidate);setConflict(null)};
+  const chooseRemote=()=>{if(!conflict)return;setDraft(conflict.remote);setCandidate(conflict.remote.candidate);setLineTexts({});setConflict(null)};
   const chooseLocal=()=>{if(!conflict)return;setDraft(conflict.remote);setCandidate(conflict.local);setConflict(null)};
   const reload=async()=>{if(!draft)return;try{const r=await api(`/api/v2?resource=draft&id=${draft.draftId}`);setDraft(r);setCandidate(r.candidate);
+    setLineTexts({});setSourceText(r.sourceText||'');
     setMoneyInput({cost:yuan(r.candidate.costCent),paid:yuan(r.candidate.paidCent),unit:yuan(r.candidate.buyUnitCent),
       settle:yuan(r.candidate.settlementReferenceCent),old:yuan(r.candidate.oldDebt?.amountCent),prepay:yuan(r.candidate.prepay?.amountCent)})}catch(e){setError(e.message||String(e))}};
   const changeMoney=(key,field,raw,nullable=true)=>{
@@ -90,16 +104,19 @@ export default function V2Page() {
     const parsed=raw===''&&nullable?null:toCent(raw);
     if(parsed!==null||raw==='')set(field,parsed??(nullable?null:0));
   };
-  const extract=async()=>{if(!sourceText.trim())return;const seq=++extractSeq.current, pid=projectId,uid=user.id,original=sourceText;
+  const extract=async()=>{if(!sourceText.trim())return;
+    if(dirty&&!window.confirm('本页有未保存的手工修改。重新提取会替换本页候选，已保存的草稿仍可从“打开我的草稿”找回。继续吗？'))return;
+    const seq=++extractSeq.current, pid=projectId,uid=user.id,original=sourceText;
     try{const r=await call('extract',{text:original,projectId:pid,today:localToday()});
     if(seq!==extractSeq.current||scopeRef.current.projectId!==pid||scopeRef.current.userId!==uid)return;
-    setCandidate(c=>({...c,...r.candidate,projectId:pid,costCent:r.candidate.costCent??0}));setQuestion(r.question);
+    setCandidate({...blank(pid),...r.candidate,projectId:pid,costCent:r.candidate.costCent??0});setQuestion(r.question);setLineTexts({});setDraft(null);
     setMoneyInput({cost:yuan(r.candidate.costCent),paid:yuan(r.candidate.paidCent),unit:yuan(r.candidate.buyUnitCent),
       settle:yuan(r.candidate.settlementReferenceCent),old:yuan(r.candidate.oldDebt?.amountCent),prepay:yuan(r.candidate.prepay?.amountCent)});
   }catch{}};
   const findOld=async()=>{try{const r=await call('openOldDocs',{projectId,payee:candidate.oldDebt?.payee||null,amountCent:candidate.oldDebt?.amountCent||null});setOldDocs(r.docs||[])}catch{}};
   const listMine=async()=>{try{const r=await api(`/api/v2?resource=myDrafts&projectId=${projectId}`);setOpenDrafts(r.drafts||[])}catch(e){setError(e.message)}};
   const openMine=async(id)=>{try{const r=await api(`/api/v2?resource=draft&id=${id}`);setDraft(r);setCandidate(r.candidate);
+    setLineTexts({});setSourceText(r.sourceText||'');
     setMoneyInput({cost:yuan(r.candidate.costCent),paid:yuan(r.candidate.paidCent),unit:yuan(r.candidate.buyUnitCent),settle:yuan(r.candidate.settlementReferenceCent),old:yuan(r.candidate.oldDebt?.amountCent),prepay:yuan(r.candidate.prepay?.amountCent)});
     setOpenDrafts([]);setConflict(null)}catch(e){setError(e.message)}};
   const submit=async()=>{if(!draft)return;try{const r=await call('submit',{draftId:draft.draftId,expectedRevision:draft.revision,requestKey:`submit-${draft.draftId}-${draft.revision}`});setDraft((d)=>({...d,...r}));await refresh()}catch{}};
@@ -111,7 +128,7 @@ export default function V2Page() {
   return <main style={{maxWidth:520,margin:'auto',padding:12}} data-testid="v2-page">
     <TopBar title="工程记账 v2 · 隔离试点" />
     <h2>当前项目</h2>
-    <select aria-label="当前项目" data-testid="v2-project" style={control} value={projectId} onChange={(e)=>{const id=Number(e.target.value);extractSeq.current++;scopeRef.current.projectId=id;setProjectId(id);setKind(projects.find(p=>p.id===id)?.role==='employee'?'reimbursement':'purchase');setCandidate(blank(id));setSourceText('');setMoneyInput({cost:'',paid:'',unit:'',settle:'',old:'',prepay:''});setQuestion(null);setDraft(null);setFacts([]);setPending([]);setOldDocs([]);setOpenDrafts([])}}>
+    <select aria-label="当前项目" data-testid="v2-project" style={control} value={projectId} onChange={(e)=>{const id=Number(e.target.value);extractSeq.current++;scopeRef.current.projectId=id;setProjectId(id);setKind(projects.find(p=>p.id===id)?.role==='employee'?'reimbursement':'purchase');setCandidate(blank(id));setSourceText('');setLineTexts({});setMoneyInput({cost:'',paid:'',unit:'',settle:'',old:'',prepay:''});setQuestion(null);setDraft(null);setFacts([]);setDocuments([]);setPending([]);setOldDocs([]);setOpenDrafts([])}}>
       {projects.map((p)=><option key={p.id} value={p.id}>{p.name}</option>)}
     </select>
     <p>登录：{user.displayName||user.name} · 当前角色：{role||'未授权'}；草稿与正式账按项目隔离。</p>
@@ -125,15 +142,15 @@ export default function V2Page() {
       {!asrAvailable&&<p role="status">本机转写未配置，可直接打字、使用键盘语音输入或手填。</p>}
       <button disabled={busy||!sourceText.trim()} onClick={extract}>从文字提取候选</button>
       {question&&question.field!=='quantity'&&<p role="status" data-testid="v2-question">请核对：{question.text}</p>}
-      {question?.field==='items'&&candidate.items?.length>=2&&<button type="button" onClick={()=>{if(!lineError)setQuestion(null)}} disabled={!!lineError}>确认全部明细</button>}
+      {question?.field==='items'&&(candidate.items?.length||1)+(candidate.omittedItems?.length||0)>=2&&<button type="button" onClick={()=>{if(!lineError)setQuestion(null)}} disabled={!!lineError||invalidMoney}>确认全部明细</button>}
       <input aria-label="业务日期" type="date" style={control} value={candidate.businessDate} onChange={(e)=>set('businessDate',e.target.value)}/>
       {candidate.items?<section data-testid="v2-items"><h3>采购明细（{candidate.items.length} 项）</h3>{candidate.items.map((line,i)=><div key={i} data-testid="v2-item-line" style={{border:'1px solid #ccc',padding:8,marginBottom:8}}>
         <b>第 {i+1} 项</b><input aria-label={`第 ${i+1} 项品名`} style={control} value={line.item} onChange={e=>changeLine(i,'item',e.target.value)}/>
         <input aria-label={`第 ${i+1} 项数量`} style={control} value={line.quantity} onChange={e=>changeLine(i,'quantity',e.target.value)}/>
         <input aria-label={`第 ${i+1} 项单位`} style={control} value={line.unit} onChange={e=>changeLine(i,'unit',e.target.value)}/>
-        <input aria-label={`第 ${i+1} 项成本`} inputMode="decimal" style={control} value={yuan(line.costCent)} onChange={e=>changeLine(i,'costCent',toCent(e.target.value)??0)}/>
-        <input aria-label={`第 ${i+1} 项进货单价`} inputMode="decimal" style={control} value={yuan(line.buyUnitCent)} onChange={e=>changeLine(i,'buyUnitCent',e.target.value===''?null:toCent(e.target.value))}/>
-        <input aria-label={`第 ${i+1} 项结算参考`} inputMode="decimal" style={control} value={yuan(line.settlementReferenceCent)} onChange={e=>changeLine(i,'settlementReferenceCent',e.target.value===''?null:toCent(e.target.value))}/>
+        <input aria-label={`第 ${i+1} 项成本`} inputMode="decimal" style={control} value={lineMoney(i,'costCent',line.costCent)} onChange={e=>editLineMoney(i,'costCent',e.target.value)} onBlur={()=>settleLineMoney(i,'costCent')}/>
+        <input aria-label={`第 ${i+1} 项进货单价`} inputMode="decimal" style={control} value={lineMoney(i,'buyUnitCent',line.buyUnitCent)} onChange={e=>editLineMoney(i,'buyUnitCent',e.target.value)} onBlur={()=>settleLineMoney(i,'buyUnitCent')}/>
+        <input aria-label={`第 ${i+1} 项结算参考`} inputMode="decimal" style={control} value={lineMoney(i,'settlementReferenceCent',line.settlementReferenceCent)} onChange={e=>editLineMoney(i,'settlementReferenceCent',e.target.value)} onBlur={()=>settleLineMoney(i,'settlementReferenceCent')}/>
         <input aria-label={`第 ${i+1} 项签收人`} style={control} value={line.recipient||''} onChange={e=>changeLine(i,'recipient',e.target.value||null)}/>
         {candidate.items.length>1&&<button type="button" onClick={()=>removeLine(i)}>删除第 {i+1} 项</button>}</div>)}<p>明细成本合计：{yuan(candidate.costCent)} 元</p></section>:<>
       <input aria-label="品名" placeholder="品名" style={control} value={candidate.item??''} onChange={(e)=>set('item',e.target.value)}/>
@@ -182,7 +199,8 @@ export default function V2Page() {
     </section>}
     {projectId>0&&<section data-testid="v2-query"><h2>正式业务查回</h2><button onClick={()=>refresh()} disabled={busy}>查询当前项目</button>
       {facts.map((f)=><article key={`${f.id}/${f.lineIndex??0}`}><b>{f.item}</b> · {f.quantity}{f.unit} · {f.businessNo}
-        {'costCent' in f&&<span> · 成本 {yuan(f.costCent)} 元</span>}{'paidCent' in f&&<span> · 实付 {yuan(f.paidCent)} 元</span>}</article>)}
+        {'costCent' in f&&<span> · 行成本 {yuan(f.costCent)} 元</span>}{f.paymentAllocation==='unallocated'&&<span> · 行实付未分摊</span>}</article>)}
+      {documents.filter(d=>d.paidCent!=null).map(d=><p key={d.draftId}>整单 {d.businessNo} · 本单实付 {yuan(d.paidCent)} 元（未按行分摊）</p>)}
     </section>}
   </main>;
 }

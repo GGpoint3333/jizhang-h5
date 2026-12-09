@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {extractCandidate} from '../lib/v2-extract.mjs';
 import {Candidate} from '../lib/v2.mjs';
+import fc from 'fast-check';
 
 test('synthetic purchase quantities and amounts', () => {
   const one=extractCandidate('一块电表65元',1,'2026-12-08');
@@ -27,4 +28,27 @@ test('multi-line contract rejects missing lines and wrong total',()=>{
   assert.equal(Candidate.safeParse({...c,costCent:6500}).success,false);
   assert.equal(Candidate.safeParse({...c,items:[c.items[0]]}).success,false);
   assert.equal(Candidate.safeParse({...c,items:[{...c.items[0],extra:'unknown'},c.items[1]]}).success,false);
+});
+test('unpunctuated and variant delimiters cannot silently truncate purchases',()=>{
+  for(const text of ['买电表1块65元另买胶带2卷10元','买电表1块65元、另买胶带2卷10元','买电表1块65元。另买胶带2卷10元']) {
+    const r=extractCandidate(text,1,'2026-12-09');
+    assert.equal(r.candidate.items?.length,2,text);
+    assert.equal(r.candidate.costCent,7500,text);
+  }
+  const missing=extractCandidate('买电表1块65元另买胶带2卷',1,'2026-12-09');
+  assert.equal(missing.question?.field,'items');
+  assert.equal(missing.candidate.items?.[1].costCent,null);
+  const full=extractCandidate('买电表1块65元另买胶带2卷10元，这单先付20元，另还昨天旧欠45元',1,'2026-12-09');
+  assert.equal(full.candidate.costCent,7500);
+  assert.equal(full.candidate.paidCent,2000);
+  assert.equal(full.candidate.oldDebt?.amountCent,4500);
+});
+test('fixed-seed multi-item punctuation and cent conservation',()=>{
+  fc.assert(fc.property(fc.integer({min:1,max:999}),fc.integer({min:1,max:999}),
+    fc.constantFrom('','，','、','。','；'),(a,b,sep)=>{
+      const r=extractCandidate(`买合成电表1块${a}元${sep}另买合成胶带2卷${b}元`,1,'2026-12-09');
+      assert.equal(r.candidate.items?.length,2);
+      assert.equal(r.candidate.costCent,(a+b)*100);
+      assert.equal(r.candidate.items.reduce((n,line)=>n+line.costCent,0),r.candidate.costCent);
+    }),{seed:20261209,numRuns:50});
 });

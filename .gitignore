@@ -28,6 +28,7 @@ tmp/
 # 本地产物/截图（体积大且含环境信息）
 shots/
 artifacts-v2-items/
+artifacts-product-repair/
 evidence/
 EVIDENCE-*.json
 AGENT-COMPARE-*.json
