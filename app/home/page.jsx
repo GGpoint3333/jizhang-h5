@@ -73,6 +73,7 @@ function Home() {
       window.location.href = "/";
       return;
     }
+    api('/api/auth').then(s=>{if(s.v2Enabled)window.location.replace('/v2')}).catch(()=>{});
     if (initializedForRef.current === (user?.id || null)) return;
     let alive = true;
     const urlProject = sp.has("project") ? sp.get("project") : null;
