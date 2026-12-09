@@ -169,6 +169,24 @@ assert.equal(db.prepare("SELECT sum(amount_cent) n FROM posted_cash WHERE projec
 assert.equal(db.prepare('SELECT payable_cent FROM v_payable WHERE target_event_id=?').get(fr.receipts[0].eventId).payable_cent,5500);
 assert.equal(db.prepare('SELECT payable_cent FROM v_payable WHERE target_event_id=?').get(or.receipts[0].eventId).payable_cent,0);
 console.log('full 75/20/45 multi-item cost/payables/cash/replay passed',fr.businessNo);
+// Simulate a lost approval response after the server has committed, then retry the same key.
+const lostCandidate={...partial,items:undefined,item:'合成丢回执',costCent:432,paidCent:null,accountId:null};
+const lostDraft=await v(site,'create',{kind:'purchase',candidate:lostCandidate,sourceText:null});
+const lostSubmitted=await v(site,'submit',{draftId:lostDraft.draftId,expectedRevision:lostDraft.revision,
+  requestKey:'lost-receipt-submit'});
+await financePage.getByRole('button',{name:'刷新待办'}).click();
+let lostPayload;await financePage.route('**/api/v2',async route=>{
+  const data=route.request().postDataJSON();if(data?.action!=='decide'||data.input.draftId!==lostDraft.draftId)return route.continue();
+  lostPayload=data.input;const response=await route.fetch();assert.equal(response.status(),200);await route.abort('failed');
+});
+const lostCard=financePage.locator('article').filter({hasText:'#'+lostDraft.draftId});
+await lostCard.getByRole('button',{name:'审批过账'}).click();await financePage.getByTestId('v2-error').waitFor();
+assert(lostPayload);const afterLost=db.prepare("SELECT count(*) n FROM ledger_event WHERE state='posted'").get().n;
+const lostReplay=await v(fin,'decide',lostPayload);assert.equal(lostReplay.replay,true);
+assert.equal(db.prepare("SELECT count(*) n FROM ledger_event WHERE state='posted'").get().n,afterLost);
+assert.equal(lostReplay.businessNo,JSON.parse(db.prepare('SELECT receipt_json FROM v2_draft WHERE id=?').get(lostDraft.draftId).receipt_json).businessNo);
+await financePage.unroute('**/api/v2');
+console.log('lost approval response retried with original business number and zero extra events');
 // Full then incremental migration on the same live synthetic database, with monotonic revisions.
 const migrationDb=new DatabaseSync(file);const full=migrateEditableItems(migrationDb),repeat=migrateEditableItems(migrationDb);
 assert(full.changed>=1);assert.equal(repeat.changed,0);
@@ -232,6 +250,7 @@ writeFileSync(artifactDir+'/result.json',JSON.stringify({synthetic:true,viewport
   partialPayment:{businessNo:pr.businessNo,documentPaidCent:2000,itemPaidCent:null,payableCent:5500},
   fullExample:{businessNo:fr.businessNo,costCent:7500,cashNetDeltaCent:-6500,newPayableCent:5500,oldPayableCent:0,
     replayBusinessNo:frReplay.businessNo},
+  lostResponse:{draftId:lostDraft.draftId,replay:true,businessNo:lostReplay.businessNo,extraEvents:0},
   migration:{fullChanged:full.changed,fullRepeat:repeat.changed,incrementalChanged:incFirst.changed,
     incrementalRepeat:incAgain.changed,rollback,rollbackRepeat,staleBefore:staleBefore.status(),staleAfter:staleAfter.status(),
     validRevision:validAfter.revision,linkedEventId:linked.event_id,linkedDocId:linked.doc_id},
