@@ -137,7 +137,10 @@ export default function V2Page() {
       <h2>手填草稿</h2>
       <button onClick={listMine}>打开我的草稿</button>{openDrafts.map(d=><button key={d.draftId} onClick={()=>openMine(d.draftId)}>#{d.draftId} {d.item} · {d.status}</button>)}
       {role==='employee'&&<select aria-label="业务类型" value={kind} onChange={(e)=>setKind(e.target.value)}><option value="reimbursement">本人报销</option></select>}
-      <textarea aria-label="原话证据" placeholder="可填原话或转写文本，保留供本人核对" value={sourceText} onChange={(e)=>setSourceText(e.target.value)} style={control}/>
+      <textarea aria-label="原话证据" placeholder="可填原话或转写文本，保留供本人核对" value={sourceText}
+        readOnly={!!draft&&draft.status!=='approved'} onChange={(e)=>setSourceText(e.target.value)} style={control}/>
+      {draft&&draft.status!=='approved'&&<p>草稿原话已保存为证据。如需录入另一笔，请先打开新草稿。</p>}
+      {draft&&<button type="button" onClick={()=>{extractSeq.current++;setDraft(null);setCandidate(blank(projectId));setSourceText('');setQuestion(null);setLineTexts({});setMoneyInput({cost:'',paid:'',unit:'',settle:'',old:'',prepay:''})}}>新建另一笔</button>}
       <button type="button" onClick={record} disabled={mic==='requesting'||mic==='transcribing'}>{mic==='recording'?'停止录音并转写':mic==='transcribing'?'正在本机转写…':'录音一段（本机转写）'}</button>
       {!asrAvailable&&<p role="status">本机转写未配置，可直接打字、使用键盘语音输入或手填。</p>}
       <button disabled={busy||!sourceText.trim()} onClick={extract}>从文字提取候选</button>

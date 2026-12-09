@@ -102,6 +102,7 @@ await editedCard.waitFor({state:'detached'});
 const editedReceipt=JSON.parse(db.prepare('SELECT receipt_json FROM v2_draft WHERE id=?').get(editedDraftId).receipt_json);
 assert.equal(editedReceipt.costCent,7734);
 assert.equal(db.prepare('SELECT sum(line_cost_cent) n FROM item_line WHERE event_id=?').get(editedReceipt.receipts[0].eventId).n,7734);
+await editPage.getByRole('button',{name:'新建另一笔'}).click();
 await editPage.getByLabel('原话证据').fill('一块水表88元');
 await editPage.getByRole('button',{name:'从文字提取候选'}).click();
 await editPage.getByLabel('品名',{exact:true}).waitFor();
