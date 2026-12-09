@@ -1,0 +1,10 @@
+-- 012_priced_qty：实物数量与计价数量分开（m10325 P0②）。
+-- 本文件只登记迁移版本；加列由 lib/auth.mjs 的 ensurePricedQtyColumns 幂等执行
+-- （SQLite 的 ADD COLUMN 不支持 IF NOT EXISTS，而新建库的 schema.sql 已含这三列，
+--  直接写 ALTER 会在新库上因「duplicate column name」失败）。
+--
+-- 新列语义（item_line）：
+--   priced_qty_hundredth  计价数量（240 = 2.40）；普通材料为 NULL，金额按 qty×单价
+--   priced_unit           计价单位（平方/个…），与实物 unit 分开保存
+--   price_unit            单价所属单位（「每平方 43.50」→ 平方）。计价数量单位与之不一致时
+--                         拒绝入账（PRICED_UNIT），对应「把计价数量改成 5 个却保留每平方单价」。

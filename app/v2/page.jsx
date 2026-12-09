@@ -1,0 +1,161 @@
+'use client';
+import {useEffect,useState,useRef} from 'react';
+import {purchaseQuantity} from '../../lib/v2-quantity.mjs';
+import {useSession,api,TopBar} from '../../components/shared';
+
+function localToday() {
+  const now = new Date();
+  return [now.getFullYear(), String(now.getMonth()+1).padStart(2,'0'), String(now.getDate()).padStart(2,'0')].join('-');
+}
+const blank=(projectId=0)=>({projectId,businessDate:localToday(),item:'',quantity:'1',unit:'个',
+  buyUnitCent:null,costCent:0,paidCent:null,supplier:null,recipient:null,settlementReferenceCent:null,accountId:null,oldDebt:null,prepay:null});
+const yuan=(cent)=>cent==null?'':(cent/100).toFixed(2);
+const toCent=(value)=>{const s=String(value).trim();return /^\d+(?:\.\d{1,2})?$/.test(s)?Math.round(Number(s)*100):null};
+export default function V2Page() {
+  const {user,loaded}=useSession();
+  const [projects,setProjects]=useState([]),[projectId,setProjectId]=useState(0),[candidate,setCandidate]=useState(blank());
+  const [draft,setDraft]=useState(null),[pending,setPending]=useState([]),[facts,setFacts]=useState([]);
+  const [moneyInput,setMoneyInput]=useState({cost:'',paid:'',unit:'',settle:'',old:'',prepay:''});
+  const [sourceText,setSourceText]=useState(''),[kind,setKind]=useState('purchase'),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+  const [question,setQuestion]=useState(null);
+  const recorderRef=useRef(null),streamRef=useRef(null),scopeRef=useRef({projectId:0,userId:null});
+  const [mic,setMic]=useState('idle'),[asrAvailable,setAsrAvailable]=useState(false);
+  const [oldDocs,setOldDocs]=useState([]),[openDrafts,setOpenDrafts]=useState([]),[conflict,setConflict]=useState(null);
+  const project=projects.find((x)=>x.id===projectId),role=project?.role;
+  scopeRef.current={projectId,userId:user?.id};
+  const dirty=!!draft&&JSON.stringify(candidate)!==JSON.stringify(draft.candidate);
+  const quantityError=!purchaseQuantity.safeParse(candidate.quantity).success
+    ? '请填写大于零的数量，最多两位小数。' : !candidate.unit?.trim() ? '请填写数量单位。' : '';
+  const invalidMoney=['cost','paid','unit','settle'].some((key)=>moneyInput[key]!==''&&toCent(moneyInput[key])===null);
+  const call=async(action,input)=>{setBusy(true);setError('');try{return await api('/api/v2',{method:'POST',body:{action,input}})}catch(e){setError(e.message||String(e));throw e}finally{setBusy(false)}};
+  useEffect(()=>{if(!loaded||!user)return;api('/api/v2?resource=projects').then((r)=>{setProjects(r.projects||[]);
+    if(r.projects?.length){setProjectId(r.projects[0].id);setCandidate(blank(r.projects[0].id));}}).catch((e)=>setError(e.message||String(e)))},[loaded,user?.id]);
+  useEffect(()=>{if(!loaded||!user)return;api('/api/v2/audio').then(r=>setAsrAvailable(!!r.available)).catch(()=>setAsrAvailable(false))},[loaded,user?.id]);
+  useEffect(()=>()=>{recorderRef.current?.state==='recording'&&recorderRef.current.stop();streamRef.current?.getTracks().forEach(t=>t.stop())},[]);
+  const record=async()=>{
+    if(mic==='recording'){recorderRef.current?.stop();return}
+    if(!asrAvailable||!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==='undefined'){
+      setError('麦克风或本机转写不可用，请继续打字或手填。');return;
+    }
+    try {
+      setMic('requesting');const stream=await navigator.mediaDevices.getUserMedia({audio:true});streamRef.current=stream;
+      const type=MediaRecorder.isTypeSupported('audio/webm')?'audio/webm':'';
+      const recorder=new MediaRecorder(stream,type?{mimeType:type}:undefined),chunks=[];recorderRef.current=recorder;
+      const capturedProject=projectId,capturedUser=user.id;
+      recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
+      recorder.onstop=async()=>{
+        stream.getTracks().forEach(t=>t.stop());streamRef.current=null;setMic('transcribing');
+        try {
+          const blob=new Blob(chunks,{type:recorder.mimeType||'audio/webm'});
+          const r=await api('/api/v2/audio',{method:'POST',raw:true,body:blob,headers:{'content-type':blob.type,'x-v2-project-id':String(capturedProject)}});
+          if(scopeRef.current.projectId===capturedProject&&scopeRef.current.userId===capturedUser)setSourceText(prev=>[prev,r.text].filter(Boolean).join('，'));
+        }catch(e){if(scopeRef.current.projectId===capturedProject&&scopeRef.current.userId===capturedUser)
+          setError('转写失败：'+e.message+'。已有文字仍可修改或手填。')}finally{setMic('idle')}
+      };
+      recorder.start();setMic('recording');
+    }catch(e){streamRef.current?.getTracks().forEach(t=>t.stop());setMic('idle');setError('麦克风不可用：'+e.message+'。请继续文字输入。')}
+  };
+  const refresh=async(pid=projectId)=>{
+    if(!pid)return;
+    const q=await call('query',{projectId:pid,metric:'items',item:null});setFacts(q.items||[]);
+    if(projects.find((p)=>p.id===pid)?.role==='finance') {
+      const r=await api(`/api/v2?resource=pending&projectId=${pid}`);setPending(r.drafts||[]);
+    }
+  };
+  const set=(k,v)=>setCandidate((c)=>({...c,[k]:v}));
+  const create=async()=>{try{const r=await call('create',{kind,candidate,sourceText:sourceText||null});setDraft(r)}catch{}};
+  const save=async()=>{if(!draft)return;try{const r=await call('edit',{draftId:draft.draftId,expectedRevision:draft.revision,candidate});setDraft(r);setConflict(null)}catch(e){
+    if(e.status===409)try{const remote=await api(`/api/v2?resource=draft&id=${draft.draftId}`);setConflict({local:candidate,remote});setError('版本已变化，请比较本页输入与服务端版本后选择。')}catch{}
+    else setError(e.status?'保存失败：'+e.message:'网络失败：本页输入已保留，请恢复网络后重试。');
+  }};
+  const chooseRemote=()=>{if(!conflict)return;setDraft(conflict.remote);setCandidate(conflict.remote.candidate);setConflict(null)};
+  const chooseLocal=()=>{if(!conflict)return;setDraft(conflict.remote);setCandidate(conflict.local);setConflict(null)};
+  const reload=async()=>{if(!draft)return;try{const r=await api(`/api/v2?resource=draft&id=${draft.draftId}`);setDraft(r);setCandidate(r.candidate);
+    setMoneyInput({cost:yuan(r.candidate.costCent),paid:yuan(r.candidate.paidCent),unit:yuan(r.candidate.buyUnitCent),
+      settle:yuan(r.candidate.settlementReferenceCent),old:yuan(r.candidate.oldDebt?.amountCent),prepay:yuan(r.candidate.prepay?.amountCent)})}catch(e){setError(e.message||String(e))}};
+  const changeMoney=(key,field,raw,nullable=true)=>{
+    setMoneyInput((old)=>({...old,[key]:raw}));
+    const parsed=raw===''&&nullable?null:toCent(raw);
+    if(parsed!==null||raw==='')set(field,parsed??(nullable?null:0));
+  };
+  const extract=async()=>{if(!sourceText.trim())return;try{const r=await call('extract',{text:sourceText,projectId,today:localToday()});
+    setCandidate({...candidate,...r.candidate,costCent:r.candidate.costCent??0});setQuestion(r.question);
+    setMoneyInput({cost:yuan(r.candidate.costCent),paid:yuan(r.candidate.paidCent),unit:yuan(r.candidate.buyUnitCent),
+      settle:yuan(r.candidate.settlementReferenceCent),old:yuan(r.candidate.oldDebt?.amountCent),prepay:yuan(r.candidate.prepay?.amountCent)});
+  }catch{}};
+  const findOld=async()=>{try{const r=await call('openOldDocs',{projectId,payee:candidate.oldDebt?.payee||null,amountCent:candidate.oldDebt?.amountCent||null});setOldDocs(r.docs||[])}catch{}};
+  const listMine=async()=>{try{const r=await api(`/api/v2?resource=myDrafts&projectId=${projectId}`);setOpenDrafts(r.drafts||[])}catch(e){setError(e.message)}};
+  const openMine=async(id)=>{try{const r=await api(`/api/v2?resource=draft&id=${id}`);setDraft(r);setCandidate(r.candidate);
+    setMoneyInput({cost:yuan(r.candidate.costCent),paid:yuan(r.candidate.paidCent),unit:yuan(r.candidate.buyUnitCent),settle:yuan(r.candidate.settlementReferenceCent),old:yuan(r.candidate.oldDebt?.amountCent),prepay:yuan(r.candidate.prepay?.amountCent)});
+    setOpenDrafts([]);setConflict(null)}catch(e){setError(e.message)}};
+  const submit=async()=>{if(!draft)return;try{const r=await call('submit',{draftId:draft.draftId,expectedRevision:draft.revision,requestKey:`submit-${draft.draftId}-${draft.revision}`});setDraft((d)=>({...d,...r}));await refresh()}catch{}};
+  const decide=async(p,approved)=>{try{const r=await call('decide',{draftId:p.draftId,expectedRevision:p.revision,requestKey:`decide-${p.draftId}-${p.revision}-${approved}`,
+    approved,note:approved?null:'退回补正'});setDraft(r);await refresh()}catch{}};
+  if(!loaded)return <p>正在加载账号…</p>;
+  if(!user)return <p>请先登录，再打开 v2。</p>;
+  const control={width:'100%',minHeight:42,fontSize:16,marginBottom:8};
+  return <main style={{maxWidth:520,margin:'auto',padding:12}} data-testid="v2-page">
+    <TopBar title="工程记账 v2 · 隔离试点" />
+    <h2>当前项目</h2>
+    <select aria-label="当前项目" data-testid="v2-project" style={control} value={projectId} onChange={(e)=>{const id=Number(e.target.value);scopeRef.current.projectId=id;setProjectId(id);setCandidate(blank(id));setSourceText('');setMoneyInput({cost:'',paid:'',unit:'',settle:'',old:'',prepay:''});setQuestion(null);setDraft(null);setFacts([]);setPending([]);setOldDocs([]);setOpenDrafts([])}}>
+      {projects.map((p)=><option key={p.id} value={p.id}>{p.name}</option>)}
+    </select>
+    <p>登录：{user.displayName||user.name} · 当前角色：{role||'未授权'}；草稿与正式账按项目隔离。</p>
+    {error&&<p role="alert" data-testid="v2-error" style={{color:'darkred'}}>{error} <button onClick={reload}>重新载入草稿</button></p>}
+    {['site','employee'].includes(role)&&<section data-testid="v2-draft">
+      <h2>手填草稿</h2>
+      <button onClick={listMine}>打开我的草稿</button>{openDrafts.map(d=><button key={d.draftId} onClick={()=>openMine(d.draftId)}>#{d.draftId} {d.item} · {d.status}</button>)}
+      {role==='employee'&&<select aria-label="业务类型" value={kind} onChange={(e)=>setKind(e.target.value)}><option value="reimbursement">本人报销</option></select>}
+      <textarea aria-label="原话证据" placeholder="可填原话或转写文本，保留供本人核对" value={sourceText} onChange={(e)=>setSourceText(e.target.value)} style={control}/>
+      <button type="button" onClick={record} disabled={mic==='requesting'||mic==='transcribing'}>{mic==='recording'?'停止录音并转写':mic==='transcribing'?'正在本机转写…':'录音一段（本机转写）'}</button>
+      {!asrAvailable&&<p role="status">本机转写未配置，可直接打字、使用键盘语音输入或手填。</p>}
+      <button disabled={busy||!sourceText.trim()} onClick={extract}>从文字提取候选</button>
+      {question&&question.field!=='quantity'&&<p role="status" data-testid="v2-question">请核对：{question.text}</p>}
+      <input aria-label="业务日期" type="date" style={control} value={candidate.businessDate} onChange={(e)=>set('businessDate',e.target.value)}/>
+      <input aria-label="品名" placeholder="品名" style={control} value={candidate.item??''} onChange={(e)=>set('item',e.target.value)}/>
+      <div style={{display:'flex',gap:8}}><input aria-label="数量" placeholder="数量" style={control} value={candidate.quantity??''} onChange={(e)=>set('quantity',e.target.value)}/>
+      <input aria-label="单位" placeholder="单位" style={control} value={candidate.unit??''} onChange={(e)=>set('unit',e.target.value)}/></div>
+      <input aria-label="供应商" placeholder="供应商（未知留空）" style={control} value={candidate.supplier||''} onChange={(e)=>set('supplier',e.target.value||null)}/>
+      <input aria-label="签收人" placeholder="签收人（未知留空）" style={control} value={candidate.recipient||''} onChange={(e)=>set('recipient',e.target.value||null)}/>
+      <label>成本（元）<input aria-label="成本" inputMode="decimal" style={control} value={moneyInput.cost} onChange={(e)=>changeMoney('cost','costCent',e.target.value,false)}/></label>
+      <label>进货单价（元，可留空）<input aria-label="进货单价" inputMode="decimal" style={control} value={moneyInput.unit} onChange={(e)=>changeMoney('unit','buyUnitCent',e.target.value)}/></label>
+      <label>本次实付（元，未知留空）<input aria-label="本次实付" inputMode="decimal" style={control} value={moneyInput.paid} onChange={(e)=>changeMoney('paid','paidCent',e.target.value)}/></label>
+      <label>结算参考（元，未知留空）<input aria-label="结算参考" inputMode="decimal" style={control} value={moneyInput.settle} onChange={(e)=>changeMoney('settle','settlementReferenceCent',e.target.value)}/></label>
+      {(candidate.paidCent>0||candidate.oldDebt)&&<select aria-label="付款账户" style={control} value={candidate.accountId||''} onChange={(e)=>set('accountId',Number(e.target.value)||null)}><option value="">选择付款账户</option>{project?.accounts.map((a)=><option key={a.id} value={a.id}>{a.name}</option>)}</select>}
+      <label><input type="checkbox" checked={!!candidate.oldDebt} onChange={(e)=>set('oldDebt',e.target.checked?{amountCent:0,targetEventId:null,payee:null}:null)}/>另还旧欠</label>
+      {candidate.oldDebt&&<div data-testid="v2-old-debt">
+        <input aria-label="另还旧欠金额" placeholder="旧欠付款金额" inputMode="decimal" style={control} value={yuan(candidate.oldDebt.amountCent)} onChange={(e)=>set('oldDebt',{...candidate.oldDebt,amountCent:toCent(e.target.value)||0})}/>
+        <button onClick={findOld}>查找可核销原单</button>
+        <select aria-label="选择旧欠原单" style={control} value={candidate.oldDebt.targetEventId||''} onChange={e=>set('oldDebt',{...candidate.oldDebt,targetEventId:Number(e.target.value)||null})}>
+          <option value="">请选择业务号、日期及对方</option>{oldDocs.map(d=><option key={d.eventId} value={d.eventId}>{d.businessNo} · {d.businessDate} · {d.counterparty||d.payee||'未知'}{d.payableCent==null?'':` · 余 ${yuan(d.payableCent)} 元`}</option>)}
+        </select>
+        {!candidate.oldDebt.targetEventId&&<p role="status">这笔旧欠抵哪张原单？请按业务号选择。</p>}
+      </div>}
+      <label><input type="checkbox" checked={!!candidate.prepay} onChange={(e)=>set('prepay',e.target.checked?{amountCent:0,sourceCashLineId:null}:null)}/>抵扣已有预付款</label>
+      {candidate.prepay&&<div data-testid="v2-prepay">
+        <input aria-label="预付抵扣金额" placeholder="抵扣金额" inputMode="decimal" style={control} value={yuan(candidate.prepay.amountCent)} onChange={(e)=>set('prepay',{...candidate.prepay,amountCent:toCent(e.target.value)||0})}/>
+        <input aria-label="预付款现金行编号" placeholder="从授权付款记录选择编号" inputMode="numeric" style={control} value={candidate.prepay.sourceCashLineId||''} onChange={(e)=>set('prepay',{...candidate.prepay,sourceCashLineId:Number(e.target.value)||null})}/>
+        {!candidate.prepay.sourceCashLineId&&<p role="status">抵扣哪笔已付预付款？请先核对付款编号。</p>}
+      </div>}
+      {draft&&<p data-testid="v2-draft-status">草稿 #{draft.draftId} · 第 {draft.revision} 版 · {draft.status}{dirty?' · 有未保存修改':''}</p>}
+      {conflict&&<div data-testid="v2-conflict"><p>本页：{conflict.local.item} / {conflict.local.recipient||'未知'}；服务端：{conflict.remote.candidate.item} / {conflict.remote.candidate.recipient||'未知'}</p>
+        <button onClick={chooseLocal}>保留本页输入并用新版本保存</button><button onClick={chooseRemote}>采用服务端版本</button></div>}
+      {quantityError&&<p role="status">{quantityError}</p>}
+      {invalidMoney&&<p role="alert">金额最多保留两位小数，请修正后保存。</p>}
+      {!draft?<button disabled={busy||!!quantityError||invalidMoney||!candidate.costCent||!projectId} onClick={create} style={control}>生成草稿</button>:<>
+        <button disabled={busy||!!quantityError||invalidMoney||draft.status==='pending'||draft.status==='approved'} onClick={save} style={control}>保存本页修改</button>
+        <button disabled={busy||!!quantityError||invalidMoney||dirty||draft.status==='pending'||draft.status==='approved'} onClick={submit} style={control}>提交财务审批</button>
+        <button disabled={busy} onClick={reload}>重新加载当前草稿</button></>}
+    </section>}
+    {role==='finance'&&<section data-testid="v2-pending"><h2>待审草稿</h2><button onClick={()=>refresh()} disabled={busy}>刷新待办</button>
+      {pending.map((p)=><article key={p.draftId} style={{border:'1px solid #ccc',padding:12,marginTop:8}}>
+        <b>#{p.draftId} {p.candidate.item}</b><p>项目 {project.name} · 成本 {yuan(p.candidate.costCent)} 元 · 实付 {yuan(p.candidate.paidCent)||'未知'} 元</p>
+        <button onClick={()=>decide(p,true)} disabled={busy}>审批过账</button> <button onClick={()=>decide(p,false)} disabled={busy}>退回</button>
+      </article>)}
+    </section>}
+    {projectId>0&&<section data-testid="v2-query"><h2>正式业务查回</h2><button onClick={()=>refresh()} disabled={busy}>查询当前项目</button>
+      {facts.map((f)=><article key={f.id}><b>{f.item}</b> · {f.quantity}{f.unit} · {f.businessNo}
+        {'costCent' in f&&<span> · 成本 {yuan(f.costCent)} 元</span>}{'paidCent' in f&&<span> · 实付 {yuan(f.paidCent)} 元</span>}</article>)}
+    </section>}
+  </main>;
+}
