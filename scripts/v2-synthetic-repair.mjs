@@ -1,19 +1,19 @@
-import {chromium} from 'playwright';import bin from '@sparticuz/chromium';import assert from 'node:assert/strict';import {DatabaseSync,backup} from 'node:sqlite';import {migrateEditableItems,rollbackEditableItems} from '../lib/v2-items-migration.mjs';import {spawn} from 'node:child_process';import {mkdtempSync,mkdirSync,writeFileSync} from 'node:fs';import {tmpdir} from 'node:os';import {extractCandidate} from '../lib/v2-extract.mjs';
+import {chromium} from 'playwright';import bin from '@sparticuz/chromium';import assert from 'node:assert/strict';import {DatabaseSync,backup} from 'node:sqlite';import {migrateEditableItems,rollbackEditableItems} from '../lib/v2-items-migration.mjs';import {spawn} from 'node:child_process';import {mkdtempSync,mkdirSync,writeFileSync,cpSync,readFileSync} from 'node:fs';import {tmpdir} from 'node:os';import {extractCandidate} from '../lib/v2-extract.mjs';import {postEntry} from '../lib/ledger.mjs';
 const dir=mkdtempSync(tmpdir()+'/h5-audit-'),file=dir+'/local.db',url='http://127.0.0.1:3618';
-let svc=spawn(process.execPath,['node_modules/next/dist/bin/next','start','-H','127.0.0.1','-p','3618'],{env:{...process.env,JIZHANG_DB:file,JIZHANG_V2_ENABLED:'1'},stdio:'ignore'});
+let svc=spawn(process.execPath,['node_modules/next/dist/bin/next','start','-H','127.0.0.1','-p','3618'],{env:{...process.env,JIZHANG_DB:file,JIZHANG_V2_ENABLED:'1',JIZHANG_V2_ATTACHMENT_DIR:dir+'/attachment'},stdio:'ignore'});
 const artifactDir=process.argv[2]||dir;mkdirSync(artifactDir,{recursive:true});let browser;try{
 for(let i=0;i<80;i++){try{if((await fetch(url+'/api/auth')).ok)break}catch{}await new Promise(r=>setTimeout(r,250))}
 browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE||await bin.executablePath(),args:bin.args});
-const ctx=()=>browser.newContext({viewport:{width:500,height:881}}),admin=await ctx(),site=await ctx(),emp=await ctx(),fin=await ctx(),manager=await ctx(),owner=await ctx();await site.tracing.start({screenshots:true,snapshots:true});await fin.tracing.start({screenshots:true,snapshots:true});
+const ctx=()=>browser.newContext({viewport:{width:500,height:881}}),admin=await ctx(),site=await ctx(),emp=await ctx(),fin=await ctx(),manager=await ctx(),owner=await ctx(),finance2=await ctx();await site.tracing.start({screenshots:true,snapshots:true});await fin.tracing.start({screenshots:true,snapshots:true});
 async function post(c,path,data){let r=await c.request.post(url+path,{data});let o=await r.json();assert.ok(r.ok(),JSON.stringify([path,r.status(),o]));return o}
 const v=(c,action,input)=>post(c,'/api/v2',{action,input});
 const pw='Audit-Local-Only-12';await post(admin,'/api/auth',{action:'bootstrap',loginSubject:'test-admin',password:pw,displayName:'测试管理'});
 const userIds={};let ids=[];for(let code of ['A','B'])ids.push((await post(admin,'/api/admin',{action:'create_project',code,name:'合成项目'+code})).projectId);
 const acc=(await post(admin,'/api/admin',{action:'create_account',code:'CASH',name:'合成现金',kind:'company'})).accountId;
 for(let id of ids)await post(admin,'/api/admin',{action:'link_account',projectId:id,accountId:acc});
-for(let [c,role] of [[site,'site'],[emp,'employee'],[fin,'finance'],[manager,'manager'],[owner,'owner']]){
-let name='test-'+role;let u=await post(admin,'/api/users',{action:'create_user',loginSubject:name,password:pw,displayName:name,role:['finance','owner'].includes(role)?role:'material'});
-userIds[role]=u.userId;for(let id of ids)await v(admin,'grant',{userId:u.userId,projectId:id,role});await post(c,'/api/auth',{action:'login',loginSubject:name,password:pw});}
+for(let [c,role] of [[site,'site'],[emp,'employee'],[fin,'finance'],[manager,'manager'],[owner,'owner'],[finance2,'finance2']]){
+let name='test-'+role;let u=await post(admin,'/api/users',{action:'create_user',loginSubject:name,password:pw,displayName:name,role:['finance','finance2'].includes(role)?'finance':role==='owner'?'owner':'material'});
+userIds[role]=u.userId;for(let id of ids)await v(admin,'grant',{userId:u.userId,projectId:id,role:role==='finance2'?'finance':role});await post(c,'/api/auth',{action:'login',loginSubject:name,password:pw});}
 let db=new DatabaseSync(file,{readOnly:true}),old, costs=[0,0],cash=[0,0];
 for(let i=0;i<10;i++){
 let j=i<2?0:i%2,pid=ids[j],cost=i===0?4500:i===1?6500:5100+37*i,paid=i===0?0:i===1?2000:100*i, extra=i===1?4500:0;
@@ -187,6 +187,93 @@ assert.equal(db.prepare("SELECT count(*) n FROM ledger_event WHERE state='posted
 assert.equal(lostReplay.businessNo,JSON.parse(db.prepare('SELECT receipt_json FROM v2_draft WHERE id=?').get(lostDraft.draftId).receipt_json).businessNo);
 await financePage.unroute('**/api/v2');
 console.log('lost approval response retried with original business number and zero extra events');
+// Prepaid 300 is already a cash fact. Applying and undoing its link must not write cash again.
+const prepayDb=new DatabaseSync(file);
+const advance=postEntry(prepayDb,{id:userIds.finance,role:'finance'},{projectId:ids[0],businessDate:'2026-12-07',
+  direction:'out',kind:'pay_only',amount:'300.00',accountId:acc,isPrepay:true,description:'合成预付款',requestKey:'synthetic-prepay-300'});
+prepayDb.close();
+const purchase800={...partial,items:undefined,item:'合成预付采购',costCent:80000,paidCent:null,accountId:null,
+  prepay:{amountCent:30000,sourceCashLineId:advance.cashLineId}};
+const aDraft=await v(site,'create',{kind:'purchase',candidate:purchase800,sourceText:null});
+const aSubmit=await v(site,'submit',{draftId:aDraft.draftId,expectedRevision:aDraft.revision,requestKey:'advance-submit'});
+const aReceipt=await v(fin,'decide',{draftId:aDraft.draftId,expectedRevision:aSubmit.revision,
+  requestKey:'advance-decide',approved:true,note:null});
+const aEvent=aReceipt.receipts[0].eventId;
+assert.equal(db.prepare('SELECT payable_cent FROM v_payable WHERE target_event_id=?').get(aEvent).payable_cent,50000);
+assert.equal(db.prepare('SELECT unapplied_cent FROM v_prepay_paid WHERE cash_line_id=?').get(advance.cashLineId).unapplied_cent,0);
+const cashBeforeUndo=db.prepare('SELECT SUM(amount_cent) n FROM posted_cash WHERE project_id=?').get(ids[0]).n;
+const undo=await v(fin,'requestPrepayUndo',{draftId:aDraft.draftId,reason:'合成原单抵扣撤销',requestKey:'undo-prepay-request'});
+const selfDecision=await fin.request.post(url+'/api/v2',{data:{action:'decidePrepayUndo',input:{adjustmentId:undo.adjustmentId,
+  approved:true,note:null,requestKey:'self-undo-decision'}}});assert.equal(selfDecision.status(),403);
+const pendingUndo=await finance2.request.get(url+'/api/v2?resource=prepayUndoPending&projectId='+ids[0]);
+assert.equal((await pendingUndo.json()).requests.length,1);
+const undoInput={adjustmentId:undo.adjustmentId,approved:true,note:null,requestKey:'other-finance-undo-decision'};
+const undone=await v(finance2,'decidePrepayUndo',undoInput),undoReplay=await v(finance2,'decidePrepayUndo',undoInput);
+assert.equal(undoReplay.replay,true);assert.equal(undone.payableCent,80000);assert.equal(undone.cashDeltaCent,0);
+assert.equal(db.prepare('SELECT SUM(amount_cent) n FROM posted_cash WHERE project_id=?').get(ids[0]).n,cashBeforeUndo);
+assert.equal(db.prepare('SELECT unapplied_cent FROM v_prepay_paid WHERE cash_line_id=?').get(advance.cashLineId).unapplied_cent,30000);
+console.log('prepay 300 applied to 800 then dual-finance undo: payable 500->800, cash delta zero');
+// Natural language follow-up inherits only the item within a user conversation and project.
+const priced={...partial,items:undefined,supplier:'=1+1',item:'合成新材料牌',quantity:'2',unit:'块',buyUnitCent:900,costCent:1800,
+  settlementReferenceCent:6000,paidCent:null,accountId:null};
+const pricedDraft=await v(site,'create',{kind:'purchase',candidate:priced,sourceText:null});
+const pricedSubmitted=await v(site,'submit',{draftId:pricedDraft.draftId,expectedRevision:pricedDraft.revision,requestKey:'priced-submit'});
+await v(fin,'decide',{draftId:pricedDraft.draftId,expectedRevision:pricedSubmitted.revision,requestKey:'priced-decide',approved:true,note:null});
+const conversationId='11111111-1111-4111-8111-111111111111';
+const textQuery=(c,projectId,text)=>v(c,'queryText',{projectId,conversationId,text});
+const settleAnswer=await textQuery(fin,ids[0],'合成新材料牌结算单价多少');
+assert.equal(settleAnswer.rows[0].settlementReferenceCent,6000);assert.match(settleAnswer.note,/参考额/);
+const followAnswer=await textQuery(fin,ids[0],'那进货价呢');
+assert.equal(followAnswer.item,'合成新材料牌');assert.equal(followAnswer.metric,'buyUnit');
+assert.equal(followAnswer.rows[0].buyUnitCent,900);
+const newItemAnswer=await textQuery(fin,ids[0],'合成付款带多少钱');
+assert.equal(newItemAnswer.item,'合成付款带');assert.equal(newItemAnswer.rows[0].costCent,1000);
+assert.equal(newItemAnswer.documents[0].paidCent,2000);assert.equal(newItemAnswer.rows[0].paymentAllocation,'unallocated');
+const switched=await textQuery(fin,ids[1],'那进货价呢');assert.equal(switched.status,'needItem');
+const managerMoney=await manager.request.post(url+'/api/v2',{data:{action:'queryText',input:{projectId:ids[0],conversationId,text:'合成新材料牌多少钱'}}});
+assert.equal(managerMoney.status(),403);
+const todayAnswer=await textQuery(fin,ids[0],'今天这个项目花了多少钱');
+assert.equal(todayAnswer.costCent,db.prepare("SELECT sum(p.amount_cent) n FROM posted_allocation p JOIN ledger_event e ON e.id=p.event_id WHERE p.project_id=? AND p.basis='cost' AND e.business_date='2026-12-09'").get(ids[0]).n);
+console.log('natural text price-side follow-up, new item, project reset, manager denial and today SQL passed');
+// Invoice is versioned metadata, not a cash posting; v2 role gate precedes legacy invoice functions.
+const invoiceInput={projectId:ids[0],invoiceId:null,internalNo:'SYN-INV-001',invoiceDate:'2026-12-09',
+  company:'合成开票公司',invoiceClass:'合成专票',billedCent:12000,paidCent:0,paymentDate:null,feeCent:0,
+  note:'隔离验收',requestKey:'synthetic-invoice-001'};
+const invoiceCashBefore=db.prepare('SELECT COALESCE(SUM(amount_cent),0) n FROM posted_cash WHERE project_id=?').get(ids[0]).n;
+const invoiceSaved=await v(fin,'saveInvoice',invoiceInput),invoiceReplay=await v(fin,'saveInvoice',invoiceInput);
+assert.equal(invoiceSaved.revision,1);assert.equal(invoiceReplay.replayed,true);
+const ownerInvoices=await owner.request.get(url+'/api/v2?resource=invoices&projectId='+ids[0]);
+assert.equal(ownerInvoices.status(),200);assert((await ownerInvoices.json()).invoices.some(i=>i.internal_no==='SYN-INV-001'));
+const managerInvoice=await manager.request.get(url+'/api/v2?resource=invoices&projectId='+ids[0]);
+assert.equal(managerInvoice.status(),403);
+assert.equal(db.prepare('SELECT COALESCE(SUM(amount_cent),0) n FROM posted_cash WHERE project_id=?').get(ids[0]).n,invoiceCashBefore);
+console.log('versioned invoice replay, owner read, manager deny and zero cash posting passed');
+// Attachment bytes stay in the isolated local directory; every read checks current project role.
+const attachmentDoc=db.prepare('SELECT doc_id FROM ledger_event WHERE id=?').get(multiReceipt.receipts[0].eventId).doc_id;
+const bytes=Buffer.from([137,80,78,71,13,10,26,10,0,0,0,0]);
+const uploaded=await site.request.post(url+'/api/v2/attachment',{headers:{'content-type':'image/png','x-v2-doc-id':String(attachmentDoc)},data:bytes});
+assert.equal(uploaded.status(),201);const attachment=await uploaded.json();
+const downloaded=await owner.request.get(url+'/api/v2/attachment?id='+attachment.id);
+assert.equal(downloaded.status(),200);assert.deepEqual(await downloaded.body(),bytes);
+const forbiddenAttachment=await manager.request.get(url+'/api/v2/attachment?id='+attachment.id);
+assert.equal(forbiddenAttachment.status(),403);
+const badMime=await site.request.post(url+'/api/v2/attachment',{headers:{'content-type':'text/plain','x-v2-doc-id':String(attachmentDoc)},data:'synthetic'});
+assert.equal(badMime.status(),400);
+const financeCsv=await fin.request.get(url+'/api/v2/export?projectId='+ids[0]);
+assert.equal(financeCsv.status(),200);const financeText=await financeCsv.text();
+assert.match(financeText,/costCent/);assert.match(financeText,/'=1\+1/);
+const managerCsv=await manager.request.get(url+'/api/v2/export?projectId='+ids[0]);
+assert.equal(managerCsv.status(),200);const managerText=await managerCsv.text();
+assert.doesNotMatch(managerText,/costCent|buyUnitCent|settlementReferenceCent|supplier|recipient/);
+await financePage.getByRole('button',{name:'刷新开票记录'}).click();
+await financePage.getByTestId('v2-invoices').getByText(/SYN-INV-001/).waitFor();
+await financePage.getByLabel('查账问题').fill('合成新材料牌进货价多少');
+await financePage.getByRole('button',{name:'提问查账'}).click();
+await financePage.getByTestId('v2-query-answer').getByText(/进货单价 9.00 元/).waitFor();
+await financePage.getByLabel('附件关联业务号').selectOption(String(attachmentDoc));
+await financePage.getByTestId('v2-attachments').getByText(new RegExp('附件 #'+attachment.id)).waitFor();
+assert.match(await financePage.getByRole('link',{name:'导出当前授权项目的明细 CSV'}).getAttribute('href'),/\/api\/v2\/export/);
+console.log('isolated attachment upload/read, cross-role denial, invoice and field-filtered CSV passed');
 // Full then incremental migration on the same live synthetic database, with monotonic revisions.
 const migrationDb=new DatabaseSync(file);const full=migrateEditableItems(migrationDb),repeat=migrateEditableItems(migrationDb);
 assert(full.changed>=1);assert.equal(repeat.changed,0);
@@ -214,17 +301,23 @@ const linkSql='SELECT e.id event_id,e.doc_id,b.business_no FROM ledger_event e J
 const linked=migrationDb.prepare(linkSql).get(multiReceipt.receipts[0].eventId);
 assert(linked?.business_no);assert.notEqual(linked.event_id,linked.doc_id);assert.equal(linked.business_no,multiReceipt.businessNo);
 const recovered=dir+'/recovered.db';await backup(migrationDb,recovered);
+const recoveredAttachmentDir=dir+'/recovered-attachment';cpSync(dir+'/attachment',recoveredAttachmentDir,{recursive:true});
 const restored=new DatabaseSync(recovered,{readOnly:true});
 for(const pid of ids){for(const sql of ["SELECT COALESCE(SUM(amount_cent),0) n FROM posted_cash WHERE project_id=?",
   "SELECT COALESCE(SUM(amount_cent),0) n FROM posted_allocation WHERE basis='cost' AND project_id=?"])
   assert.equal(restored.prepare(sql).get(pid).n,migrationDb.prepare(sql).get(pid).n)}
 assert.equal(restored.prepare(linkSql).get(linked.event_id).business_no,multiReceipt.businessNo);
 assert.equal(restored.prepare('SELECT count(*) n FROM item_line WHERE event_id=?').get(linked.event_id).n,2);
+const restoredAttachment=restored.prepare('SELECT object_key,sha256 FROM attachment WHERE id=?').get(attachment.id);
+assert.deepEqual(readFileSync(recoveredAttachmentDir+'/'+restoredAttachment.object_key),bytes);
+assert.equal(restoredAttachment.sha256,attachment.sha256);
+assert.equal(restored.prepare('SELECT status FROM v2_adjustment WHERE id=?').get(undo.adjustmentId).status,'approved');
+assert.equal(restored.prepare('SELECT count(*) n FROM invoice WHERE internal_no=?').get('SYN-INV-001').n,1);
 restored.close();migrationDb.close();
 // Restart the normal HTTP entry on the post-rollback database; do not replace it with an old snapshot.
 svc.kill();await new Promise(resolve=>svc.once('exit',resolve));
 svc=spawn(process.execPath,['node_modules/next/dist/bin/next','start','-H','127.0.0.1','-p','3618'],
-  {env:{...process.env,JIZHANG_DB:file,JIZHANG_V2_ENABLED:'1'},stdio:'ignore'});
+  {env:{...process.env,JIZHANG_DB:file,JIZHANG_V2_ENABLED:'1',JIZHANG_V2_ATTACHMENT_DIR:dir+'/attachment'},stdio:'ignore'});
 for(let i=0;i<80;i++){try{if((await fetch(url+'/api/auth')).ok)break}catch{}await new Promise(r=>setTimeout(r,250))}
 const afterRestart=await v(fin,'query',{projectId:ids[0],metric:'items',item:'胶带'});
 assert(afterRestart.items.length>=2);
@@ -251,6 +344,19 @@ writeFileSync(artifactDir+'/result.json',JSON.stringify({synthetic:true,viewport
   fullExample:{businessNo:fr.businessNo,costCent:7500,cashNetDeltaCent:-6500,newPayableCent:5500,oldPayableCent:0,
     replayBusinessNo:frReplay.businessNo},
   lostResponse:{draftId:lostDraft.draftId,replay:true,businessNo:lostReplay.businessNo,extraEvents:0},
+  prepayUndo:{businessNo:aReceipt.businessNo,sourceCashLineId:advance.cashLineId,appliedCent:30000,
+    payableBeforeCent:50000,payableAfterCent:undone.payableCent,cashDeltaCent:undone.cashDeltaCent,
+    selfApprovalStatus:selfDecision.status(),pendingCount:1,decisionReplay:undoReplay.replay},
+  naturalQuery:{settlementReferenceCent:settleAnswer.rows[0].settlementReferenceCent,
+    followItem:followAnswer.item,followBuyUnitCent:followAnswer.rows[0].buyUnitCent,
+    newItem:newItemAnswer.item,unallocatedDocumentPaidCent:newItemAnswer.documents[0].paidCent,
+    projectSwitchStatus:switched.status,managerMoneyStatus:managerMoney.status(),todayCostCent:todayAnswer.costCent},
+  invoice:{internalNo:'SYN-INV-001',revision:invoiceSaved.revision,replay:invoiceReplay.replayed,
+    ownerStatus:ownerInvoices.status(),managerStatus:managerInvoice.status(),cashDeltaCent:0},
+  attachment:{id:attachment.id,docId:attachmentDoc,bytes:bytes.length,ownerStatus:downloaded.status(),
+    managerStatus:forbiddenAttachment.status(),badMimeStatus:badMime.status()},
+  export:{financeStatus:financeCsv.status(),managerStatus:managerCsv.status(),
+    formulaEscaped:financeText.includes("'=1+1"),managerHasCostColumn:/costCent/.test(managerText)},
   migration:{fullChanged:full.changed,fullRepeat:repeat.changed,incrementalChanged:incFirst.changed,
     incrementalRepeat:incAgain.changed,rollback,rollbackRepeat,staleBefore:staleBefore.status(),staleAfter:staleAfter.status(),
     validRevision:validAfter.revision,linkedEventId:linked.event_id,linkedDocId:linked.doc_id},

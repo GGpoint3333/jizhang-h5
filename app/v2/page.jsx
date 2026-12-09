@@ -15,6 +15,10 @@ export default function V2Page() {
   const {user,loaded}=useSession();
   const [projects,setProjects]=useState([]),[projectId,setProjectId]=useState(0),[candidate,setCandidate]=useState(blank());
   const [draft,setDraft]=useState(null),[pending,setPending]=useState([]),[facts,setFacts]=useState([]),[documents,setDocuments]=useState([]);
+  const [prepayUndoPending,setPrepayUndoPending]=useState([]),[undoReason,setUndoReason]=useState('');
+  const [queryInput,setQueryInput]=useState(''),[queryAnswers,setQueryAnswers]=useState([]),conversationRef=useRef(null);
+  const [invoices,setInvoices]=useState([]),[invoiceForm,setInvoiceForm]=useState({internalNo:'',company:'',invoiceDate:localToday(),billed:''});
+  const [attachmentDocId,setAttachmentDocId]=useState(0),[attachmentFile,setAttachmentFile]=useState(null),[attachments,setAttachments]=useState([]);
   const [moneyInput,setMoneyInput]=useState({cost:'',paid:'',unit:'',settle:'',old:'',prepay:''});
   const [lineTexts,setLineTexts]=useState({});
   const [sourceText,setSourceText]=useState(''),[kind,setKind]=useState('purchase'),[error,setError]=useState(''),[busy,setBusy]=useState(false);
@@ -64,6 +68,10 @@ export default function V2Page() {
     const q=await call('query',{projectId:pid,metric:'items',item:null});setFacts(q.items||[]);setDocuments(q.documents||[]);
     if(projects.find((p)=>p.id===pid)?.role==='finance') {
       const r=await api(`/api/v2?resource=pending&projectId=${pid}`);setPending(r.drafts||[]);
+      const u=await api(`/api/v2?resource=prepayUndoPending&projectId=${pid}`);setPrepayUndoPending(u.requests||[]);
+    }
+    if(['finance','owner'].includes(projects.find(p=>p.id===pid)?.role)){
+      const inv=await api(`/api/v2?resource=invoices&projectId=${pid}`);setInvoices(inv.invoices||[]);
     }
   };
   const set=(k,v)=>setCandidate((c)=>({...c,[k]:v}));
@@ -122,13 +130,31 @@ export default function V2Page() {
   const submit=async()=>{if(!draft)return;try{const r=await call('submit',{draftId:draft.draftId,expectedRevision:draft.revision,requestKey:`submit-${draft.draftId}-${draft.revision}`});setDraft((d)=>({...d,...r}));await refresh()}catch{}};
   const decide=async(p,approved)=>{try{const r=await call('decide',{draftId:p.draftId,expectedRevision:p.revision,requestKey:`decide-${p.draftId}-${p.revision}-${approved}`,
     approved,note:approved?null:'退回补正'});setDraft(r);await refresh()}catch{}};
+  const requestUndo=async(d)=>{try{await call('requestPrepayUndo',{draftId:d.draftId,reason:undoReason.trim(),requestKey:`undo-request-${d.draftId}-${d.prepayLinkId}`});
+    setUndoReason('');await refresh()}catch{}};
+  const decideUndo=async(r,approved)=>{try{await call('decidePrepayUndo',{adjustmentId:r.adjustmentId,approved,
+    note:approved?null:'不同意解除抵扣',requestKey:`undo-decision-${r.adjustmentId}-${approved}`});await refresh()}catch{}};
+  const ask=async()=>{if(!queryInput.trim()||!projectId)return;
+    conversationRef.current??=crypto.randomUUID();const text=queryInput;
+    try{const result=await call('queryText',{projectId,conversationId:conversationRef.current,text});
+      setQueryAnswers(a=>[...a,{text,result}]);setQueryInput('')}catch{}};
+  const saveInvoice=async()=>{const billedCent=toCent(invoiceForm.billed);
+    if(billedCent===null||!invoiceForm.internalNo.trim()||!invoiceForm.company.trim())return;
+    try{await call('saveInvoice',{projectId,invoiceId:null,internalNo:invoiceForm.internalNo.trim(),invoiceDate:invoiceForm.invoiceDate,
+      company:invoiceForm.company.trim(),invoiceClass:null,billedCent,paidCent:0,paymentDate:null,feeCent:0,note:null,
+      requestKey:crypto.randomUUID()});await refresh()}catch{}};
+  const uploadAttachment=async()=>{if(!attachmentDocId||!attachmentFile)return;
+    try{await api('/api/v2/attachment',{method:'POST',raw:true,body:attachmentFile,
+      headers:{'content-type':attachmentFile.type,'x-v2-doc-id':String(attachmentDocId)}});
+      const r=await api(`/api/v2/attachment?docId=${attachmentDocId}`);setAttachments(r.attachments||[]);setAttachmentFile(null)}
+    catch(e){setError(e.message||String(e))}};
   if(!loaded)return <p>正在加载账号…</p>;
   if(!user)return <p>请先登录，再打开 v2。</p>;
   const control={width:'100%',minHeight:42,fontSize:16,marginBottom:8};
   return <main style={{maxWidth:520,margin:'auto',padding:12}} data-testid="v2-page">
     <TopBar title="工程记账 v2 · 隔离试点" />
     <h2>当前项目</h2>
-    <select aria-label="当前项目" data-testid="v2-project" style={control} value={projectId} onChange={(e)=>{const id=Number(e.target.value);extractSeq.current++;scopeRef.current.projectId=id;setProjectId(id);setKind(projects.find(p=>p.id===id)?.role==='employee'?'reimbursement':'purchase');setCandidate(blank(id));setSourceText('');setLineTexts({});setMoneyInput({cost:'',paid:'',unit:'',settle:'',old:'',prepay:''});setQuestion(null);setDraft(null);setFacts([]);setDocuments([]);setPending([]);setOldDocs([]);setOpenDrafts([])}}>
+    <select aria-label="当前项目" data-testid="v2-project" style={control} value={projectId} onChange={(e)=>{const id=Number(e.target.value);extractSeq.current++;conversationRef.current=null;setQueryAnswers([]);scopeRef.current.projectId=id;setProjectId(id);setKind(projects.find(p=>p.id===id)?.role==='employee'?'reimbursement':'purchase');setCandidate(blank(id));setSourceText('');setLineTexts({});setMoneyInput({cost:'',paid:'',unit:'',settle:'',old:'',prepay:''});setQuestion(null);setDraft(null);setFacts([]);setDocuments([]);setInvoices([]);setAttachments([]);setPending([]);setPrepayUndoPending([]);setOldDocs([]);setOpenDrafts([])}}>
       {projects.map((p)=><option key={p.id} value={p.id}>{p.name}</option>)}
     </select>
     <p>登录：{user.displayName||user.name} · 当前角色：{role||'未授权'}；草稿与正式账按项目隔离。</p>
@@ -199,11 +225,50 @@ export default function V2Page() {
         {(p.candidate.items||[{item:p.candidate.item,costCent:p.candidate.costCent}]).map((line,i)=><p key={i}>第 {i+1} 项：{line.item} · {yuan(line.costCent)} 元</p>)}
         <button onClick={()=>decide(p,true)} disabled={busy}>审批过账</button> <button onClick={()=>decide(p,false)} disabled={busy}>退回</button>
       </article>)}
+      <h3>预付抵扣撤销待审</h3>{prepayUndoPending.map(r=><article key={r.adjustmentId}>
+        <p>业务号 {r.businessNo} · 草稿 #{r.draftId} · 原因：{r.reason}</p>
+        <button onClick={()=>decideUndo(r,true)} disabled={busy}>批准解除抵扣</button>
+        <button onClick={()=>decideUndo(r,false)} disabled={busy}>拒绝解除抵扣</button>
+      </article>)}
     </section>}
     {projectId>0&&<section data-testid="v2-query"><h2>正式业务查回</h2><button onClick={()=>refresh()} disabled={busy}>查询当前项目</button>
+      <input aria-label="查账问题" style={control} value={queryInput} onChange={e=>setQueryInput(e.target.value)} placeholder="如：电表成本？那进货价呢？"/>
+      <button onClick={ask} disabled={busy||!queryInput.trim()}>提问查账</button>
+      {queryAnswers.map(({text,result},i)=><article key={i} data-testid="v2-query-answer"><p>问：{text}</p>
+        {result.metric==='costAndCash'?<p>新增成本 {yuan(result.costCent)} 元 · 现金流出 {yuan(result.cashOutflowCent)} 元</p>:
+          result.status==='needItem'?<p>{result.question}</p>:result.status==='missing'?<p>未查到</p>:
+          <><p>品名 {result.item} · 指标 {result.metric==='buyUnit'?'进货单价':result.metric==='settleUnit'?'结算参考':'行成本'}</p>
+            {result.rows?.map((r,j)=><p key={j}>{r.businessNo} · {r.item} {r.quantity}{r.unit}
+              {result.metric==='buyUnit'&&<span> · 进货单价 {r.buyUnitCent==null?'未知':yuan(r.buyUnitCent)+' 元'}</span>}
+              {result.metric==='settleUnit'&&<span> · 参考额 {r.settlementReferenceCent==null?'未知':yuan(r.settlementReferenceCent)+' 元'}</span>}
+              {result.metric==='cost'&&'costCent'in r&&<span> · 行成本 {yuan(r.costCent)} 元</span>}
+              {r.paymentAllocation==='unallocated'&&<span> · 行实付未分摊</span>}</p>)}
+            {result.documents?.filter(d=>d.paidCent!=null).map(d=><p key={d.draftId}>整单 {d.businessNo} 本单实付 {yuan(d.paidCent)} 元</p>)}
+            {result.note&&<p>{result.note}</p>}</>}
+      </article>)}
       {facts.map((f)=><article key={`${f.id}/${f.lineIndex??0}`}><b>{f.item}</b> · {f.quantity}{f.unit} · {f.businessNo}
         {'costCent' in f&&<span> · 行成本 {yuan(f.costCent)} 元</span>}{f.paymentAllocation==='unallocated'&&<span> · 行实付未分摊</span>}</article>)}
       {documents.filter(d=>d.paidCent!=null).map(d=><p key={d.draftId}>整单 {d.businessNo} · 本单实付 {yuan(d.paidCent)} 元（未按行分摊）</p>)}
+      {role==='finance'&&documents.some(d=>d.prepayLinkId)&&<div><label>解除预付抵扣原因<input aria-label="解除预付抵扣原因" style={control} value={undoReason} onChange={e=>setUndoReason(e.target.value)}/></label>
+        {documents.filter(d=>d.prepayLinkId).map(d=><button key={d.draftId} disabled={busy||undoReason.trim().length<2} onClick={()=>requestUndo(d)}>申请解除 {d.businessNo} 的预付抵扣</button>)}</div>}
     </section>}
+    {['finance','owner'].includes(role)&&<section data-testid="v2-invoices"><h2>开票台账</h2><button onClick={()=>refresh()}>刷新开票记录</button>
+      {invoices.map(i=><p key={i.id}>{i.internal_no} · {i.invoice_date} · 票面 {yuan(i.billed_cent)} 元 · 记录已付 {yuan(i.paid_cent)} 元（不自动生成现金）</p>)}
+      {role==='finance'&&<><input aria-label="发票内部号" style={control} value={invoiceForm.internalNo} onChange={e=>setInvoiceForm(f=>({...f,internalNo:e.target.value}))}/>
+        <input aria-label="开票公司" style={control} value={invoiceForm.company} onChange={e=>setInvoiceForm(f=>({...f,company:e.target.value}))}/>
+        <input aria-label="开票日期" type="date" style={control} value={invoiceForm.invoiceDate} onChange={e=>setInvoiceForm(f=>({...f,invoiceDate:e.target.value}))}/>
+        <input aria-label="票面金额" inputMode="decimal" style={control} value={invoiceForm.billed} onChange={e=>setInvoiceForm(f=>({...f,billed:e.target.value}))}/>
+        <button onClick={saveInvoice} disabled={busy||toCent(invoiceForm.billed)===null}>保存开票记录</button></>}
+    </section>}
+    {projectId>0&&documents.some(d=>d.docId)&&<section data-testid="v2-attachments"><h2>业务附件</h2>
+      <select aria-label="附件关联业务号" style={control} value={attachmentDocId} onChange={async e=>{const id=Number(e.target.value);setAttachmentDocId(id);
+        if(id)try{const r=await api(`/api/v2/attachment?docId=${id}`);setAttachments(r.attachments||[])}catch(err){setError(err.message)}}}>
+        <option value="0">选择已批准业务</option>{documents.filter(d=>d.docId).map(d=><option key={d.docId} value={d.docId}>{d.businessNo}</option>)}
+      </select>
+      {attachments.map(a=><p key={a.id}><a href={`/api/v2/attachment?id=${a.id}`}>附件 #{a.id} · {a.mediaType}</a></p>)}
+      {role!=='owner'&&<><input aria-label="选择业务附件" type="file" accept=".pdf,.png,.jpg,.jpeg" onChange={e=>setAttachmentFile(e.target.files?.[0]||null)}/>
+        <button disabled={!attachmentDocId||!attachmentFile} onClick={uploadAttachment}>上传附件到本机隔离存储</button></>}
+    </section>}
+    {projectId>0&&<p><a href={`/api/v2/export?projectId=${projectId}`}>导出当前授权项目的明细 CSV</a></p>}
   </main>;
 }

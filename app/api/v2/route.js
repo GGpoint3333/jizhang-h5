@@ -1,8 +1,11 @@
 import { db, json, body, currentUser, fail } from '@/lib/api.mjs';
 import { Input, parse, projects, grantRole, revokeRole, createDraft, readDraft, editDraft,
-  submitDraft, decideDraft, pending, factQuery, openOldDocs, myDrafts } from '@/lib/v2.mjs';
+  submitDraft, decideDraft, pending, factQuery, openOldDocs, myDrafts,
+  requestPrepayUndo, pendingPrepayUndo, decidePrepayUndo } from '@/lib/v2.mjs';
 import { extractCandidate } from '@/lib/v2-extract.mjs';
 import { shadowCompare } from '@/lib/v2-shadow.mjs';
+import { queryText } from '@/lib/v2-query.mjs';
+import { v2Invoices, v2SaveInvoice } from '@/lib/v2-invoice.mjs';
 
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
@@ -17,6 +20,8 @@ export async function GET(req) {
     if (url.searchParams.get('resource')==='draft') return json(readDraft(d,user,{draftId:Number(url.searchParams.get('id'))}));
     if (url.searchParams.get('resource')==='myDrafts') return json({drafts:myDrafts(d,user,Number(url.searchParams.get('projectId')))});
     if (url.searchParams.get('resource')==='pending') return json({drafts:pending(d,user,{projectId:Number(url.searchParams.get('projectId'))})});
+    if (url.searchParams.get('resource')==='prepayUndoPending') return json({requests:pendingPrepayUndo(d,user,Number(url.searchParams.get('projectId')))});
+    if (url.searchParams.get('resource')==='invoices') return json(v2Invoices(d,user,Number(url.searchParams.get('projectId'))));
     return json({error:'BAD_ACTION'},400);
   } catch(e) { return fail(e,req,user,'v2:get'); }
 }
@@ -34,7 +39,11 @@ export async function POST(req) {
       case 'submit': return json(submitDraft(d,user,b.input));
       case 'decide': return json(decideDraft(d,user,b.input));
       case 'query': return json(factQuery(d,user,b.input));
+      case 'queryText': return json(queryText(d,user,b.input));
       case 'openOldDocs': return json(openOldDocs(d,user,b.input));
+      case 'requestPrepayUndo': return json(requestPrepayUndo(d,user,b.input),201);
+      case 'decidePrepayUndo': return json(decidePrepayUndo(d,user,b.input));
+      case 'saveInvoice': return json(v2SaveInvoice(d,user,b.input));
       case 'extract': {
         const input=parse(Input.extract,b.input);
         if (!projects(d,user).some(p=>p.id===input.projectId&&['site','employee'].includes(p.role))) return json({error:'DENIED'},403);
