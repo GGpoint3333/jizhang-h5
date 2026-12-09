@@ -1,0 +1,1 @@
+INSERT OR IGNORE INTO metric_def VALUES ('item_qty','材料采购数量','qty','summary','qty_by_item');
