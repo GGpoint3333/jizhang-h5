@@ -1,0 +1,42 @@
+# 依赖与构建产物
+node_modules/
+.next/
+out/
+
+# 运行数据（绝不上传）
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+.backups/
+backups/
+
+# 部署与凭证
+.deploy-ssh/
+*.pem
+*.key
+.env
+.env.*
+
+# 临时文件
+_tmp_*
+tmp/
+*.log
+
+# 本地产物/截图（体积大且含环境信息）
+shots/
+evidence/
+EVIDENCE-*.json
+AGENT-COMPARE-*.json
+AUDIT-*.json
+ONLINE-*.json
+.npmrc
+
+# 1207 本地运行 profile / 临时探针（不提交浏览器状态）
+artifacts-1207/chrome-profile/
+artifacts-1207/chrome-profile-repro/
+data-1207/
+scripts/tmp-*
+tsconfig.tsbuildinfo
