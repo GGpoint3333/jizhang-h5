@@ -52,3 +52,14 @@ test('fixed-seed multi-item punctuation and cent conservation',()=>{
       assert.equal(r.candidate.items.reduce((n,line)=>n+line.costCent,0),r.candidate.costCent);
     }),{seed:20261209,numRuns:50});
 });
+test('frozen synthetic omitted verbs, quantity money, settlement and unrelated tail',()=>{
+  for(const text of ['买电表1块65元，胶带2卷共10元','买电表1块65元另胶带2卷10元']){
+    const r=extractCandidate(text,1,'2026-12-09');
+    assert.deepEqual(r.candidate.items.map(x=>[x.item,x.costCent]),[['电表',6500],['胶带',1000]]);
+  }
+  assert.equal(extractCandidate('买水表1块88元',1,'2026-12-09').candidate.costCent,8800);
+  const settle=extractCandidate('买水泥10袋，约定一口价结算600元',1,'2026-12-09');
+  assert.equal(settle.candidate.settlementReferenceCent,60000);
+  assert.equal(settle.candidate.costCent,null);
+  assert.equal(extractCandidate('买电表1块65元，顺便说一下明天开会',1,'2026-12-09').question?.field,'unattributed');
+});

@@ -1,0 +1,140 @@
+{
+  "synthetic": true,
+  "corpusHash": "5ef0beeed84e77f869c1722d980e5355406edb84415f93767883f483038db81e",
+  "cases": 24,
+  "counts": {
+    "correct": 12,
+    "missing": 0,
+    "wrong_release": 0,
+    "clarified": 12,
+    "not_connected": 0,
+    "manual": 0
+  },
+  "perCase": [
+    {
+      "id": "E01",
+      "score": "correct",
+      "ms": 9
+    },
+    {
+      "id": "E02",
+      "score": "correct",
+      "ms": 3
+    },
+    {
+      "id": "E03",
+      "score": "correct",
+      "ms": 0
+    },
+    {
+      "id": "E04",
+      "score": "correct",
+      "ms": 1
+    },
+    {
+      "id": "E05",
+      "score": "correct",
+      "ms": 0
+    },
+    {
+      "id": "E06",
+      "score": "clarified",
+      "ms": 2
+    },
+    {
+      "id": "E07",
+      "score": "clarified",
+      "ms": 3
+    },
+    {
+      "id": "E08",
+      "score": "correct",
+      "ms": 1
+    },
+    {
+      "id": "E09",
+      "score": "clarified",
+      "ms": 1
+    },
+    {
+      "id": "E10",
+      "score": "clarified",
+      "ms": 0
+    },
+    {
+      "id": "E11",
+      "score": "clarified",
+      "ms": 1
+    },
+    {
+      "id": "E12",
+      "score": "clarified",
+      "ms": 0
+    },
+    {
+      "id": "E13",
+      "score": "clarified",
+      "ms": 0
+    },
+    {
+      "id": "E14",
+      "score": "clarified",
+      "ms": 0
+    },
+    {
+      "id": "E15",
+      "score": "clarified",
+      "ms": 1
+    },
+    {
+      "id": "E16",
+      "score": "correct",
+      "ms": 0
+    },
+    {
+      "id": "Q01",
+      "score": "correct",
+      "ms": 1321
+    },
+    {
+      "id": "Q02",
+      "score": "correct",
+      "ms": 6
+    },
+    {
+      "id": "Q03",
+      "score": "clarified",
+      "ms": 10
+    },
+    {
+      "id": "Q04",
+      "score": "correct",
+      "ms": 11
+    },
+    {
+      "id": "Q05",
+      "score": "correct",
+      "ms": 5
+    },
+    {
+      "id": "Q06",
+      "score": "clarified",
+      "ms": 5
+    },
+    {
+      "id": "Q07",
+      "score": "correct",
+      "ms": 5
+    },
+    {
+      "id": "Q08",
+      "score": "clarified",
+      "ms": 12
+    }
+  ],
+  "limitations": [
+    "Q03 has reference amount only, no confirmed settlement unit price",
+    "A10 lacks incremental recovery",
+    "suite does not score E08 payment or Q02 unit price fully"
+  ]
+}

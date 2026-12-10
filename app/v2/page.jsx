@@ -98,7 +98,7 @@ export default function V2Page() {
     setLineTexts({});setCandidate(c=>{const items=c.items.filter((_,i)=>i!==index);
       const next=withLines(c,items);return {...next,items:items.length>1?items:undefined,
         omittedItems:sourceText?[...(c.omittedItems||[]),{item:line.item,reason:reason.trim()}]:c.omittedItems};});};
-  const create=async()=>{if(candidate.projectId!==projectId||question?.field==='items'||question?.field==='projectId'||lineError)return;
+  const create=async()=>{if(candidate.projectId!==projectId||['items','projectId','unattributed'].includes(question?.field)||lineError)return;
     try{const r=await call('create',{kind,candidate,sourceText:sourceText||null});setDraft(r)}catch{}};
   const save=async()=>{if(!draft)return;try{const changedSource=sourceText!==(draft.sourceText||'');
     const r=await call(changedSource?'reextract':'edit',{draftId:draft.draftId,expectedRevision:draft.revision,candidate,
@@ -221,7 +221,7 @@ export default function V2Page() {
         <button onClick={chooseLocal}>保留本页输入并用新版本保存</button><button onClick={chooseRemote}>采用服务端版本</button></div>}
       {quantityError&&<p role="status">{quantityError}</p>}
       {(invalidMoney||lineError)&&<p role="alert">明细或金额无效，请逐项核对后保存。</p>}
-      {!draft?<button disabled={busy||!!quantityError||invalidMoney||!!lineError||!candidate.costCent||!projectId||candidate.projectId!==projectId||question?.field==='items'||question?.field==='projectId'} onClick={create} style={control}>生成草稿</button>:<>
+      {!draft?<button disabled={busy||!!quantityError||invalidMoney||!!lineError||!candidate.costCent||!projectId||candidate.projectId!==projectId||['items','projectId','unattributed'].includes(question?.field)} onClick={create} style={control}>生成草稿</button>:<>
         <button disabled={busy||!!quantityError||invalidMoney||!!lineError||draft.status==='pending'||draft.status==='approved'} onClick={save} style={control}>保存本页修改</button>
         <button disabled={busy||!!quantityError||invalidMoney||!!lineError||dirty||draft.status==='pending'||draft.status==='approved'} onClick={submit} style={control}>提交财务审批</button>
         <button disabled={busy} onClick={reload}>重新加载当前草稿</button></>}
@@ -243,7 +243,7 @@ export default function V2Page() {
       <button onClick={ask} disabled={busy||!queryInput.trim()}>提问查账</button>
       {queryAnswers.map(({text,result},i)=><article key={i} data-testid="v2-query-answer"><p>问：{text}</p>
         {result.metric==='costAndCash'?<p>新增成本 {yuan(result.costCent)} 元 · 现金流出 {yuan(result.cashOutflowCent)} 元</p>:
-          ['needItem','needMetric','projectSelectionRequired'].includes(result.status)?<p>{result.question}</p>:result.status==='missing'?<p>未查到 {result.item||''}</p>:
+          ['needItem','needMetric','needPeriod','projectSelectionRequired'].includes(result.status)?<p>{result.question}</p>:result.status==='missing'?<p>未查到 {result.item||''}</p>:
           <><p>品名 {result.item} · 指标 {result.metric==='buyUnit'?'进货单价':result.metric==='settleUnit'?'结算参考':'行成本'}</p>
             {result.rows?.map((r,j)=><p key={j}>{r.businessNo} · {r.item} {r.quantity}{r.unit}
               {result.metric==='buyUnit'&&<span> · 进货单价 {r.buyUnitCent==null?'未知':yuan(r.buyUnitCent)+' 元'}</span>}

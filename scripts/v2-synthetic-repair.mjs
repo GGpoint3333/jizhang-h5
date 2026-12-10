@@ -298,6 +298,8 @@ const yesterdayDate=new Date(new Date().toLocaleDateString('sv-SE',{timeZone:'As
 yesterdayDate.setUTCDate(yesterdayDate.getUTCDate()-1);
 assert((yesterday.rows||[]).every(row=>row.businessDate===yesterdayDate.toISOString().slice(0,10)));
 const lastMonth=await textQuery(fin,ids[0],'上月合成新材料牌成本');assert.equal(lastMonth.status,'missing');
+const uncertainYear=await textQuery(fin,ids[0],'12月1日到12月3日胶带成本多少');
+assert.equal(uncertainYear.status,'needPeriod');assert.equal(uncertainYear.costCent,undefined);
 const referenceOnly=await textQuery(fin,ids[0],'合成新材料牌结算单价多少');
 assert.equal(referenceOnly.status,'referenceOnly');assert.match(referenceOnly.note,/没有已确认结算单价/);
 const managerMoney=await manager.request.post(url+'/api/v2',{data:{action:'queryText',input:{projectId:ids[0],conversationId,text:'合成新材料牌多少钱'}}});
