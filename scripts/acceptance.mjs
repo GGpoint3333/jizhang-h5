@@ -473,13 +473,20 @@ try {
     });
   }
 
+  // Clear parent DB/sidecar env vars so each child test suite isolates its own hwm.db & journal.db cleanly
+  delete process.env.JIZHANG_HWM_DB;
+  delete process.env.JIZHANG_JOURNAL_DB;
+
   // Run & bind full module acceptance suites (A01-A08 & G1 25/24+ cells -> screenshots in artifactDir/screenshots)
   const screenshotDir = join(artifactDir, 'screenshots');
   mkdirSync(screenshotDir, { recursive: true });
   const runSuite = (cmdArgs, extraEnv = {}) => {
+    const childEnv = { ...process.env, ...extraEnv };
+    delete childEnv.JIZHANG_HWM_DB;
+    delete childEnv.JIZHANG_JOURNAL_DB;
     execFileSync(process.execPath, ['--test', ...cmdArgs], {
       cwd: ROOT,
-      env: { ...process.env, ...extraEnv },
+      env: childEnv,
       stdio: 'pipe',
     });
   };
