@@ -40,7 +40,7 @@ export async function api(path, { method = "GET", body, headers, raw } = {}) {
   try { data = await res.json(); } catch {}
   if (!res.ok) {
     const err = new Error(data.message || data.error || `HTTP ${res.status}`);
-    err.status = res.status; err.code = data.error;
+    err.status = res.status; err.code = data.error; err.data = data;
     throw err;
   }
   return data;

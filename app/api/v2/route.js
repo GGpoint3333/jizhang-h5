@@ -1,7 +1,7 @@
 import { db, json, body, currentUser, fail } from '@/lib/api.mjs';
 import {
   Input, parse, projects, grantRole, revokeRole, createDraft, readDraft, editDraft, reextractDraft,
-  submitDraft, decideDraft, pending, factQuery, openOldDocs, myDrafts,
+  submitDraft, decideDraft, pending, factQuery, openOldDocs, myDrafts, lookupReceipt,
   requestPrepayUndo, pendingPrepayUndo, decidePrepayUndo,
   registerPayment, requestAdjustment, decideAdjustment, requestAndApprove,
   pendingAdjustments, prepaySources,
@@ -33,6 +33,7 @@ export async function GET(req) {
     if (resource === 'prepayUndoPending') return json({ requests: pendingPrepayUndo(d, user, Number(url.searchParams.get('projectId'))) });
     if (resource === 'adjustments') return json({ adjustments: pendingAdjustments(d, user, Number(url.searchParams.get('projectId'))) });
     if (resource === 'prepaySources') return json(prepaySources(d, user, Number(url.searchParams.get('projectId'))));
+    if (resource === 'receipt') return json(lookupReceipt(d, user, { requestKey: url.searchParams.get('requestKey') }));
     if (resource === 'invoices') return json(v2Invoices(d, user, Number(url.searchParams.get('projectId'))));
     if (resource === 'users') return json(adminListUsers(d, user));
     if (resource === 'audit') {
@@ -80,7 +81,8 @@ export async function POST(req) {
         const input = parse(Input.extract, b.input);
         const { ability } = abilityOf(d, user, input.projectId);
         if (!ability.can('create', 'Draft')) return json({ error: 'DENIED' }, 403);
-        return json(extractCandidate(input.text, input.projectId, input.today));
+        const extracted = extractCandidate(input.text, input.projectId, input.today);
+        return json({ ...extracted, ...(input.ctxToken ? { ctxToken: input.ctxToken } : {}) });
       }
       case 'shadow': {
         const input = parse(Input.extract, b.input);

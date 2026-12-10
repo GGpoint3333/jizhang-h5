@@ -3,7 +3,23 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { lineCost, money, units } from '../../lib/money.mjs';
 import { purchaseQuantity } from '../../lib/v2-quantity.mjs';
 import { api, TopBar, useSession } from '../../components/shared';
-import MoneyInput, { parseMoneyCent } from '../../components/MoneyInput';
+import MoneyInput from '../../components/MoneyInput';
+import { buildCtxToken, shouldAcceptCtxResponse } from '../../lib/v2-context.mjs';
+import {
+  clearDraftBuffer,
+  clearReceiptPending,
+  deleteAbandoned,
+  enqueueOutbox,
+  listAbandoned,
+  listOutbox,
+  listReceiptPending,
+  loadDraftBuffer,
+  removeOutbox,
+  saveAbandoned,
+  saveDraftBuffer,
+  saveReceiptPending,
+  updateOutboxStatus,
+} from '../../lib/v2-outbox.mjs';
 
 function localToday() {
   const now = new Date();
@@ -52,10 +68,15 @@ function lineSumMismatch(line) {
 export default function V2Page() {
   const { user, loaded } = useSession();
   const [projects, setProjects] = useState([]);
+  const [projectsLoaded, setProjectsLoaded] = useState(false);
   const [projectId, setProjectId] = useState(0);
+  const [activeScreen, setActiveScreen] = useState('all'); // 'all' | '1' | '2' | '3' | '4' | '5'
+
   const [candidate, setCandidate] = useState(blank());
   const [draft, setDraft] = useState(null);
   const [pending, setPending] = useState([]);
+  const [pendingLoaded, setPendingLoaded] = useState(false);
+  const [returnNotes, setReturnNotes] = useState({});
   const [facts, setFacts] = useState([]);
   const [documents, setDocuments] = useState([]);
   const [prepayUndoPending, setPrepayUndoPending] = useState([]);
@@ -63,6 +84,8 @@ export default function V2Page() {
   const [adjForm, setAdjForm] = useState({ kind: 'prepay', amountCent: null, accountId: 0, payDate: localToday(), counterparty: '', reason: '' });
   const [undoReason, setUndoReason] = useState('');
   const [queryInput, setQueryInput] = useState('');
+  const [entryQueryInput, setEntryQueryInput] = useState('');
+  const [entryClarify, setEntryClarify] = useState('');
   const [queryAnswers, setQueryAnswers] = useState([]);
   const conversationRef = useRef(null);
   const querySeq = useRef(0);
@@ -80,8 +103,20 @@ export default function V2Page() {
   const [question, setQuestion] = useState(null);
   const recorderRef = useRef(null);
   const streamRef = useRef(null);
+
+  // M01 上下文令牌防串台
+  const ctxSeqRef = useRef(1);
+  const ctxTokenRef = useRef(buildCtxToken({ userId: 0, sessionId: 'cur', projectId: 0, seq: 1 }));
   const scopeRef = useRef({ projectId: 0, userId: null });
   const extractSeq = useRef(0);
+
+  // M20 Dexie 离线状态与待发队列 / 丢失回执 / 已放弃版本
+  const [outboxItems, setOutboxItems] = useState([]);
+  const [abandonedItems, setAbandonedItems] = useState([]);
+  const [lostReceiptReqKey, setLostReceiptReqKey] = useState('');
+  const [receiptLookupKey, setReceiptLookupKey] = useState('');
+  const [receiptView, setReceiptView] = useState(null);
+
   const [mic, setMic] = useState('idle');
   const [asrAvailable, setAsrAvailable] = useState(false);
   const [oldDocs, setOldDocs] = useState([]);
@@ -92,12 +127,35 @@ export default function V2Page() {
   const role = project?.role;
   scopeRef.current = { projectId, userId: user?.id };
 
+  const bumpCtx = useCallback((pid, uid = user?.id) => {
+    ctxSeqRef.current += 1;
+    const tok = buildCtxToken({ userId: uid || 0, sessionId: 'cur', projectId: pid || 0, seq: ctxSeqRef.current });
+    ctxTokenRef.current = tok;
+    return tok;
+  }, [user?.id]);
+
   const setFieldInvalid = useCallback((key, invalid) => {
     setInvalidMap((prev) => {
       if (Boolean(prev[key]) === Boolean(invalid)) return prev;
       return { ...prev, [key]: Boolean(invalid) };
     });
   }, []);
+
+  const syncOfflineLists = useCallback(async (uid, pid) => {
+    if (!uid || !pid) return;
+    try {
+      const [ob, ab, lp] = await Promise.all([
+        listOutbox(uid, pid),
+        listAbandoned(uid, pid),
+        listReceiptPending(uid, pid),
+      ]);
+      setOutboxItems(ob);
+      setAbandonedItems(ab);
+      if (lp.length && !lostReceiptReqKey) {
+        setLostReceiptReqKey(lp[lp.length - 1].requestKey);
+      }
+    } catch {}
+  }, [lostReceiptReqKey]);
 
   const dirty = !!draft && (JSON.stringify(candidate) !== JSON.stringify(draft.candidate) || sourceText !== (draft.sourceText || ''));
   const quantityError = !purchaseQuantity.safeParse(candidate.quantity).success
@@ -116,7 +174,7 @@ export default function V2Page() {
   );
   const invalidMoney = Object.entries(invalidMap).some(([k, v]) => {
     if (!v) return false;
-    if (k === 'invoiceBilled') return false;
+    if (k === 'invoiceBilled' || k === 'adjAmount') return false;
     return true;
   });
 
@@ -135,17 +193,54 @@ export default function V2Page() {
 
   useEffect(() => {
     if (!loaded || !user) return;
+    setProjectsLoaded(false);
     api('/api/v2?resource=projects')
       .then((r) => {
-        setProjects(r.projects || []);
-        if (r.projects?.length) {
-          setProjectId(r.projects[0].id);
-          setCandidate(blank(r.projects[0].id));
-          setKind(r.projects[0].role === 'employee' ? 'reimbursement' : 'purchase');
+        const list = r.projects || [];
+        setProjects(list);
+        setProjectsLoaded(true);
+        if (list.length) {
+          const firstPid = list[0].id;
+          bumpCtx(firstPid, user.id);
+          setProjectId(firstPid);
+          setCandidate(blank(firstPid));
+          setKind(list[0].role === 'employee' ? 'reimbursement' : 'purchase');
+        } else {
+          setProjectId(0);
         }
       })
-      .catch((e) => setError(e.message || String(e)));
-  }, [loaded, user?.id]);
+      .catch((e) => {
+        setProjectsLoaded(true);
+        setError(e.message || String(e));
+      });
+  }, [loaded, user?.id, bumpCtx]);
+
+  // 加载 Dexie 本地缓冲与离线队列（按 userId + projectId 分隔）
+  useEffect(() => {
+    if (!user?.id || !projectId) return;
+    let active = true;
+    (async () => {
+      try {
+        const buf = await loadDraftBuffer(user.id, projectId);
+        if (!active) return;
+        const ob = await listOutbox(user.id, projectId);
+        const ab = await listAbandoned(user.id, projectId);
+        const lp = await listReceiptPending(user.id, projectId);
+        if (!active) return;
+        setOutboxItems(ob);
+        setAbandonedItems(ab);
+        if (lp.length) setLostReceiptReqKey(lp[lp.length - 1].requestKey);
+        // 仅当有未发送离线修改且当前页未打开草稿时恢复本地缓冲
+        if (buf && ob.length > 0) {
+          if (buf.candidate) setCandidate({ ...blank(projectId), ...buf.candidate, projectId });
+          if (buf.sourceText != null) setSourceText(buf.sourceText);
+          if (buf.draftId) setDraft({ draftId: buf.draftId, revision: buf.revision, status: buf.status || 'editing', candidate: buf.candidate, sourceText: buf.sourceText });
+          setSyncKey((k) => k + 1);
+        }
+      } catch {}
+    })();
+    return () => { active = false; };
+  }, [user?.id, projectId]);
 
   useEffect(() => {
     if (!loaded || !user) return;
@@ -174,8 +269,7 @@ export default function V2Page() {
       const recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
       const chunks = [];
       recorderRef.current = recorder;
-      const capturedProject = projectId;
-      const capturedUser = user.id;
+      const capturedCtx = ctxTokenRef.current;
       recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
       recorder.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop());
@@ -187,13 +281,13 @@ export default function V2Page() {
             method: 'POST',
             raw: true,
             body: blob,
-            headers: { 'content-type': blob.type, 'x-v2-project-id': String(capturedProject) },
+            headers: { 'content-type': blob.type, 'x-v2-project-id': String(projectId) },
           });
-          if (scopeRef.current.projectId === capturedProject && scopeRef.current.userId === capturedUser) {
+          if (ctxTokenRef.current === capturedCtx) {
             setSourceText((prev) => [prev, r.text].filter(Boolean).join('，'));
           }
         } catch (e) {
-          if (scopeRef.current.projectId === capturedProject && scopeRef.current.userId === capturedUser) {
+          if (ctxTokenRef.current === capturedCtx) {
             setError('转写失败：' + e.message + '。已有文字仍可修改或手填。');
           }
         } finally {
@@ -211,21 +305,34 @@ export default function V2Page() {
 
   const refresh = async (pid = projectId) => {
     if (!pid) return;
-    const q = await call('query', { projectId: pid, metric: 'items', item: null });
-    setFacts(q.items || []);
-    setDocuments(q.documents || []);
-    const pRole = projects.find((p) => p.id === pid)?.role;
-    if (['finance', 'owner'].includes(pRole)) {
-      const r = await api(`/api/v2?resource=pending&projectId=${pid}`);
-      setPending(r.drafts || []);
-      const adj = await api(`/api/v2?resource=adjustments&projectId=${pid}`);
-      setAdjustments(adj.adjustments || []);
-      if (pRole === 'owner') {
-        const u = await api(`/api/v2?resource=prepayUndoPending&projectId=${pid}`);
-        setPrepayUndoPending(u.requests || []);
+    const sentCtx = ctxTokenRef.current;
+    try {
+      const q = await call('query', { projectId: pid, metric: 'items', item: null });
+      if (ctxTokenRef.current !== sentCtx) return;
+      setFacts(q.items || []);
+      setDocuments(q.documents || []);
+      const pRole = projects.find((p) => p.id === pid)?.role;
+      if (['finance', 'owner'].includes(pRole)) {
+        const r = await api(`/api/v2?resource=pending&projectId=${pid}`);
+        if (ctxTokenRef.current !== sentCtx) return;
+        setPending(r.drafts || []);
+        setPendingLoaded(true);
+        const adj = await api(`/api/v2?resource=adjustments&projectId=${pid}`);
+        if (ctxTokenRef.current !== sentCtx) return;
+        setAdjustments(adj.adjustments || []);
+        if (pRole === 'owner') {
+          const u = await api(`/api/v2?resource=prepayUndoPending&projectId=${pid}`);
+          if (ctxTokenRef.current !== sentCtx) return;
+          setPrepayUndoPending(u.requests || []);
+        }
+        const inv = await api(`/api/v2?resource=invoices&projectId=${pid}`);
+        if (ctxTokenRef.current !== sentCtx) return;
+        setInvoices(inv.invoices || []);
       }
-      const inv = await api(`/api/v2?resource=invoices&projectId=${pid}`);
-      setInvoices(inv.invoices || []);
+    } catch (e) {
+      if (e.status === 403) {
+        setError('当前项目访问权限已被撤销或无权访问（DENIED）');
+      }
     }
   };
 
@@ -299,50 +406,149 @@ export default function V2Page() {
     try {
       const r = await call('create', { kind, candidate, sourceText: sourceText || null });
       setDraft(r);
-    } catch {}
-  };
-
-  const save = async () => {
-    if (!draft || invalidMoney || lineError) return;
-    try {
-      const changedSource = sourceText !== (draft.sourceText || '');
-      const r = await call(changedSource ? 'reextract' : 'edit', {
-        draftId: draft.draftId,
-        expectedRevision: draft.revision,
-        candidate,
-        ...(changedSource ? { sourceText } : {}),
-      });
-      setDraft(r);
-      setConflict(null);
+      await saveDraftBuffer({ userId: user.id, projectId, draftId: r.draftId, revision: r.revision, status: r.status, candidate: r.candidate, sourceText });
     } catch (e) {
-      if (e.status === 409) {
-        try {
-          const remote = await api(`/api/v2?resource=draft&id=${draft.draftId}`);
-          setConflict({ local: candidate, localSource: sourceText, remote });
-          setError('版本已变化，请比较本页输入与服务端版本后选择。');
-        } catch {}
-      } else {
-        setError(e.status ? '保存失败：' + e.message : '网络失败：本页输入已保留，请恢复网络后重试。');
+      if (!e.status) {
+        const reqKey = `offline-create-${crypto.randomUUID()}`;
+        await saveDraftBuffer({ userId: user.id, projectId, candidate, sourceText });
+        await enqueueOutbox({ requestKey: reqKey, userId: user.id, projectId, action: 'create', payload: { kind, candidate, sourceText: sourceText || null } });
+        await syncOfflineLists(user.id, projectId);
+        setError('网络失败：输入已保留并进入离线队列，恢复联网后可重发。');
       }
     }
   };
 
-  const chooseRemote = () => {
+  const handleVersionConflict = async (e, localCand, localSrc) => {
+    let remote = e.data?.server;
+    if (!remote && draft?.draftId) {
+      try {
+        remote = await api(`/api/v2?resource=draft&id=${draft.draftId}`);
+      } catch {}
+    }
+    if (remote) {
+      setConflict({ local: localCand, localSource: localSrc, remote });
+      setError('版本已变化（409 VERSION），请比较本页输入与服务端版本后二选一。');
+    }
+  };
+
+  const save = async () => {
+    if (!draft || invalidMoney || lineError) return;
+    const changedSource = sourceText !== (draft.sourceText || '');
+    const action = changedSource ? 'reextract' : 'edit';
+    const payload = {
+      draftId: draft.draftId,
+      expectedRevision: draft.revision,
+      candidate,
+      ...(changedSource ? { sourceText } : {}),
+    };
+    try {
+      const r = await call(action, payload);
+      setDraft(r);
+      setConflict(null);
+      await clearDraftBuffer(user.id, projectId);
+    } catch (e) {
+      if (e.status === 409) {
+        await handleVersionConflict(e, candidate, sourceText);
+      } else if (!e.status) {
+        const reqKey = `offline-${action}-${draft.draftId}-${draft.revision}-${crypto.randomUUID().slice(0, 8)}`;
+        await saveDraftBuffer({
+          userId: user.id,
+          projectId,
+          draftId: draft.draftId,
+          revision: draft.revision,
+          status: draft.status,
+          candidate,
+          sourceText,
+        });
+        await enqueueOutbox({
+          requestKey: reqKey,
+          userId: user.id,
+          projectId,
+          action,
+          draftId: draft.draftId,
+          expectedRevision: draft.revision,
+          payload,
+        });
+        await syncOfflineLists(user.id, projectId);
+        setError('网络失败：本页输入已保留并存入 Dexie 离线待发队列。');
+      } else {
+        setError('保存失败：' + e.message);
+      }
+    }
+  };
+
+  const replayOutbox = async () => {
+    if (!user?.id || !projectId) return;
+    const rows = await listOutbox(user.id, projectId);
+    for (const item of rows) {
+      try {
+        const res = await call(item.action, item.payload);
+        await removeOutbox(item.requestKey);
+        if (res?.draftId) {
+          setDraft(res);
+          setCandidate(res.candidate);
+          setSourceText(res.sourceText || '');
+          setConflict(null);
+          await clearDraftBuffer(user.id, projectId);
+        }
+      } catch (e) {
+        if (e.status === 409) {
+          await updateOutboxStatus(item.requestKey, 'conflict', e.code || 'VERSION');
+          await handleVersionConflict(e, item.payload?.candidate || candidate, item.payload?.sourceText || sourceText);
+        } else if (!e.status) {
+          await updateOutboxStatus(item.requestKey, 'failed', 'NETWORK');
+          break;
+        } else {
+          await updateOutboxStatus(item.requestKey, 'failed', e.code || 'ERROR');
+        }
+      }
+    }
+    await syncOfflineLists(user.id, projectId);
+  };
+
+  const chooseRemote = async () => {
     if (!conflict) return;
-    setDraft(conflict.remote);
-    setCandidate(conflict.remote.candidate);
-    setSourceText(conflict.remote.sourceText || '');
+    const remote = conflict.remote;
+    const local = conflict.local;
+    const localSrc = conflict.localSource;
+    const did = remote.draftId ?? draft?.draftId ?? null;
+    setDraft((prev) => ({ ...(prev || {}), ...remote }));
+    setCandidate(remote.candidate);
+    setSourceText(remote.sourceText || '');
     setInvalidMap({});
     setSyncKey((k) => k + 1);
     setConflict(null);
+    setError('');
+    // M20 / A08: 采用服务端版本前把本地修改留存在 Dexie 已放弃区以便找回
+    await saveAbandoned({
+      userId: user?.id,
+      projectId,
+      draftId: did,
+      sourceText: localSrc,
+      candidate: local,
+      serverRevision: remote.revision,
+    });
+    for (const row of outboxItems.filter((o) => o.draftId === did)) {
+      await removeOutbox(row.requestKey);
+    }
+    await syncOfflineLists(user?.id, projectId);
   };
 
   const chooseLocal = () => {
     if (!conflict) return;
-    setDraft(conflict.remote);
+    setDraft((prev) => ({ ...(prev || {}), ...conflict.remote }));
     setCandidate(conflict.local);
     setSourceText(conflict.localSource);
     setConflict(null);
+    setError('');
+  };
+
+  const restoreAbandoned = async (entry) => {
+    setCandidate({ ...blank(projectId), ...entry.candidate, projectId });
+    setSourceText(entry.sourceText || '');
+    setSyncKey((k) => k + 1);
+    await deleteAbandoned(entry.id);
+    await syncOfflineLists(user?.id, projectId);
   };
 
   const reload = async () => {
@@ -354,21 +560,30 @@ export default function V2Page() {
       setSourceText(r.sourceText || '');
       setInvalidMap({});
       setSyncKey((k) => k + 1);
+      setError('');
     } catch (e) {
       setError(e.message || String(e));
     }
   };
 
   const extract = async () => {
-    if (!sourceText.trim()) return;
+    if (!sourceText.trim() || !projectId) return;
     if (dirty && !window.confirm('本页有未保存的手工修改。重新提取会替换本页候选，已保存的草稿仍可从“打开我的草稿”找回。继续吗？')) return;
     const seq = ++extractSeq.current;
     const pid = projectId;
     const uid = user.id;
+    const sentCtx = ctxTokenRef.current;
     const original = sourceText;
     try {
-      const r = await call('extract', { text: original, projectId: pid, today: localToday() });
-      if (seq !== extractSeq.current || scopeRef.current.projectId !== pid || scopeRef.current.userId !== uid) return;
+      const r = await call('extract', { text: original, projectId: pid, today: localToday(), ctxToken: sentCtx });
+      if (
+        !shouldAcceptCtxResponse(ctxTokenRef.current, r.ctxToken) ||
+        seq !== extractSeq.current ||
+        scopeRef.current.projectId !== pid ||
+        scopeRef.current.userId !== uid
+      ) {
+        return;
+      }
       setCandidate({ ...blank(pid), ...r.candidate, projectId: pid });
       setQuestion(r.question);
       setInvalidMap({});
@@ -414,29 +629,76 @@ export default function V2Page() {
 
   const submit = async () => {
     if (!draft) return;
+    const requestKey = `submit-${draft.draftId}-${draft.revision}`;
     try {
       const r = await call('submit', {
         draftId: draft.draftId,
         expectedRevision: draft.revision,
-        requestKey: `submit-${draft.draftId}-${draft.revision}`,
+        requestKey,
       });
       setDraft((d) => ({ ...d, ...r }));
       await refresh();
-    } catch {}
+    } catch (e) {
+      if (!e.status) {
+        setLostReceiptReqKey(requestKey);
+        await saveReceiptPending({ requestKey, userId: user.id, projectId, draftId: draft.draftId, action: 'submit' });
+        setError('提审响应中断，可用原请求标识查回。');
+      }
+    }
   };
 
   const decide = async (p, approved) => {
+    const rawNote = returnNotes[p.draftId] ?? '退回补正';
+    if (!approved && rawNote.trim().length < 2) {
+      setError('退回必须填写原因（至少2字）');
+      return;
+    }
+    const requestKey = `decide-${p.draftId}-${p.revision}-${approved}`;
     try {
       const r = await call('decide', {
         draftId: p.draftId,
         expectedRevision: p.revision,
-        requestKey: `decide-${p.draftId}-${p.revision}-${approved}`,
+        requestKey,
         approved,
-        note: approved ? null : '退回补正',
+        note: approved ? null : rawNote.trim(),
       });
       setDraft(r);
+      if (approved) {
+        setReceiptView({ ...r, requestKey, projectName: project?.name });
+        setReceiptLookupKey(requestKey);
+      }
+      setLostReceiptReqKey('');
+      await clearReceiptPending(requestKey);
       await refresh();
-    } catch {}
+    } catch (e) {
+      if (!e.status) {
+        setLostReceiptReqKey(requestKey);
+        await saveReceiptPending({ requestKey, userId: user.id, projectId, draftId: p.draftId, action: 'decide' });
+        setError('审批响应丢失，可点击“按原请求标识查回”取回回执。');
+      } else if (e.code === 'VERSION') {
+        setError('草稿已被修改（VERSION），请点击“刷新待办”核对最新版本。');
+      } else if (e.code === 'NEED_TARGET') {
+        setError('旧单可核销余额不足（NEED_TARGET），请重选原单或退回补正。');
+      }
+    }
+  };
+
+  const lookupReceiptByKey = async (keyOverride = null) => {
+    const k = String(keyOverride || receiptLookupKey || lostReceiptReqKey || '').trim();
+    if (!k) return;
+    setBusy(true);
+    setError('');
+    try {
+      const rec = await api(`/api/v2?resource=receipt&requestKey=${encodeURIComponent(k)}`);
+      setReceiptView({ ...rec, requestKey: k, projectName: projects.find((p) => p.id === rec.projectId)?.name || project?.name });
+      setLostReceiptReqKey('');
+      setActiveScreen((prev) => (prev === 'all' ? 'all' : '4'));
+      await clearReceiptPending(k);
+    } catch (e) {
+      setError(e.status === 403 ? '已无权查看该项目回执（DENIED）' : (e.message || '查回回执失败'));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const requestUndo = async (d) => {
@@ -494,6 +756,22 @@ export default function V2Page() {
     } catch {}
   };
 
+  const askEntry = async () => {
+    if (!entryQueryInput.trim() || !projectId) return;
+    conversationRef.current ??= crypto.randomUUID();
+    const sentCtx = ctxTokenRef.current;
+    try {
+      const result = await call('queryText', { projectId, conversationId: conversationRef.current, text: entryQueryInput });
+      if (ctxTokenRef.current !== sentCtx) return;
+      if (result.status === 'projectSelectionRequired') {
+        setEntryClarify(result.question);
+      } else {
+        setEntryClarify('');
+        setQueryAnswers((a) => [...a, { text: entryQueryInput, result }]);
+      }
+    } catch {}
+  };
+
   const ask = async () => {
     if (!queryInput.trim() || !projectId) return;
     conversationRef.current ??= crypto.randomUUID();
@@ -501,9 +779,17 @@ export default function V2Page() {
     const pid = projectId;
     const uid = user.id;
     const seq = ++querySeq.current;
+    const sentCtx = ctxTokenRef.current;
     try {
       const result = await call('queryText', { projectId, conversationId: conversationRef.current, text });
-      if (seq !== querySeq.current || scopeRef.current.projectId !== pid || scopeRef.current.userId !== uid) return;
+      if (
+        ctxTokenRef.current !== sentCtx ||
+        seq !== querySeq.current ||
+        scopeRef.current.projectId !== pid ||
+        scopeRef.current.userId !== uid
+      ) {
+        return;
+      }
       setQueryAnswers((a) => [...a, { text, result }]);
       setQueryInput('');
     } catch {}
@@ -549,7 +835,10 @@ export default function V2Page() {
 
   if (!loaded) return <p>正在加载账号…</p>;
   if (!user) return <p>请先登录，再打开 v2。</p>;
-  const control = { width: '100%', minHeight: 42, fontSize: 16, marginBottom: 8 };
+  const control = { width: '100%', minHeight: 32, fontSize: 14, marginBottom: 4, boxSizing: 'border-box' };
+  const compactCard = { border: '1px solid #cbd5e1', borderRadius: 6, padding: 6, marginBottom: 6 };
+  const twoCol = { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 };
+  const show = (s) => activeScreen === 'all' || activeScreen === s;
 
   const formatExpectedRemaining = (c) => {
     const paidPart = c.paidCent == null ? 0 : c.paidCent;
@@ -558,520 +847,735 @@ export default function V2Page() {
   };
 
   return (
-    <main style={{ maxWidth: 520, margin: 'auto', padding: 12 }} data-testid="v2-page">
-      <TopBar title="工程记账 v2" />
-      <h2>当前项目</h2>
-      <select
-        aria-label="当前项目"
-        data-testid="v2-project"
-        style={control}
-        value={projectId}
-        onChange={(e) => {
-          const id = Number(e.target.value);
-          extractSeq.current++;
-          querySeq.current++;
-          conversationRef.current = null;
-          setQueryAnswers([]);
-          scopeRef.current.projectId = id;
-          setProjectId(id);
-          setKind(projects.find((p) => p.id === id)?.role === 'employee' ? 'reimbursement' : 'purchase');
-          setCandidate(blank(id));
-          setSourceText('');
-          setInvalidMap({});
-          setSyncKey((k) => k + 1);
-          setQuestion(null);
-          setDraft(null);
-          setFacts([]);
-          setDocuments([]);
-          setInvoices([]);
-          setAttachments([]);
-          setPending([]);
-          setAdjustments([]);
-          setPrepayUndoPending([]);
-          setOldDocs([]);
-          setOpenDrafts([]);
-        }}
-      >
-        {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-      </select>
-      <p>登录：{user.displayName || user.name} · 当前角色：{role || '未授权'}；草稿与正式账按项目隔离。</p>
-      {error && <p role="alert" data-testid="v2-error" style={{ color: 'darkred' }}>{error} <button onClick={reload}>重新载入草稿</button></p>}
+    <main style={{ maxWidth: 500, margin: 'auto', padding: 6 }} data-testid="v2-page">
+      <TopBar title={`工程记账 v2 · ${project?.name || '项目加载中'}`} />
 
-      {['owner', 'site', 'employee'].includes(role) && (
-        <section data-testid="v2-draft">
-          <h2>手填草稿</h2>
-          <button onClick={listMine}>打开我的草稿</button>
-          {openDrafts.map((d) => (
-            <button key={d.draftId} onClick={() => openMine(d.draftId)}>
-              #{d.draftId} {d.item} · {d.status}
-            </button>
-          ))}
-          {role === 'employee' && (
-            <select aria-label="业务类型" value={kind} onChange={(e) => setKind(e.target.value)}>
-              <option value="reimbursement">本人报销</option>
-            </select>
-          )}
-          {role === 'owner' && (
-            <select aria-label="业务类型" style={control} value={kind} onChange={(e) => setKind(e.target.value)}>
-              <option value="purchase">采购</option>
-              <option value="reimbursement">报销</option>
-            </select>
-          )}
-          <textarea
-            aria-label="原话证据"
-            placeholder="可填原话或转写文本，保留供本人核对"
-            value={sourceText}
-            readOnly={!!draft && !['editing', 'returned'].includes(draft.status)}
-            onChange={(e) => setSourceText(e.target.value)}
-            style={control}
-          />
-          {draft && draft.status === 'returned' && draft.returnReason && (
-            <p role="alert" data-testid="v2-return-reason" style={{ color: '#9a3412', background: '#ffedd5', padding: 8 }}>
-              退回原因：{draft.returnReason}
-            </p>
-          )}
-          {draft && ['editing', 'returned'].includes(draft.status) && <p>修改原话并重新提取后保存，会生成新版本；旧原话仍保留在修订记录。</p>}
-          {draft && (
-            <button
-              type="button"
-              onClick={() => {
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13, marginBottom: 4 }}>
+        <span>
+          当前项目：<b data-testid="v2-active-project-name">{project?.name || (projectsLoaded ? '无授权项目' : '正在加载…')}</b>
+        </span>
+        <span style={{ color: '#475569' }}>角色：{role || '未授权'}</span>
+      </div>
+
+      {/* 五屏视图切换（G1） */}
+      <nav aria-label="五屏视图导航" style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginBottom: 6 }}>
+        {[
+          ['all', '全部'],
+          ['1', '① 入口'],
+          ['2', '② 草稿'],
+          ['3', '③ 待办'],
+          ['4', '④ 回执'],
+          ['5', '⑤ 查账'],
+        ].map(([k, label]) => (
+          <button
+            key={k}
+            type="button"
+            onClick={() => setActiveScreen(k)}
+            style={{
+              padding: '3px 7px',
+              fontSize: 12,
+              fontWeight: activeScreen === k ? 700 : 400,
+              background: activeScreen === k ? '#1e293b' : '#f1f5f9',
+              color: activeScreen === k ? '#fff' : '#0f172a',
+              border: '1px solid #cbd5e1',
+              borderRadius: 4,
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
+
+      {/* 屏①：项目选择与入口 */}
+      {show('1') && (
+        <section data-testid="screen-1" style={compactCard}>
+          {!projectsLoaded ? (
+            <p data-testid="v2-s1-loading" role="status">正在加载授权项目，记账与查账已禁用…</p>
+          ) : projects.length === 0 ? (
+            <p data-testid="v2-no-projects" role="status">暂无已授权项目，请联系管理员分配。</p>
+          ) : (
+            <select
+              aria-label="当前项目"
+              data-testid="v2-project"
+              style={control}
+              value={projectId}
+              onChange={(e) => {
+                const id = Number(e.target.value);
                 extractSeq.current++;
-                setDraft(null);
-                setCandidate(blank(projectId));
+                querySeq.current++;
+                conversationRef.current = null;
+                setQueryAnswers([]);
+                setEntryClarify('');
+                bumpCtx(id, user.id);
+                scopeRef.current.projectId = id;
+                setProjectId(id);
+                setKind(projects.find((p) => p.id === id)?.role === 'employee' ? 'reimbursement' : 'purchase');
+                setCandidate(blank(id));
                 setSourceText('');
-                setQuestion(null);
                 setInvalidMap({});
                 setSyncKey((k) => k + 1);
+                setQuestion(null);
+                setDraft(null);
+                setFacts([]);
+                setDocuments([]);
+                setInvoices([]);
+                setAttachments([]);
+                setPending([]);
+                setPendingLoaded(false);
+                setAdjustments([]);
+                setPrepayUndoPending([]);
+                setOldDocs([]);
+                setOpenDrafts([]);
+                setConflict(null);
+                setError('');
               }}
             >
-              新建另一笔
-            </button>
+              {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
           )}
-          <button type="button" onClick={record} disabled={mic === 'requesting' || mic === 'transcribing'}>
-            {mic === 'recording' ? '停止录音并转写' : mic === 'transcribing' ? '正在本机转写…' : '录音一段（本机转写）'}
-          </button>
-          {!asrAvailable && <p role="status">本机转写未配置，可直接打字、使用键盘语音输入或手填。</p>}
-          <button disabled={busy || !sourceText.trim()} onClick={extract}>从文字提取候选</button>
-          {question && question.field !== 'quantity' && <p role="status" data-testid="v2-question">请核对：{question.text}</p>}
-          {question?.field === 'items' && ((candidate.items?.length || 1) + (candidate.omittedItems?.length || 0)) >= 2 && (
-            <button
-              type="button"
-              onClick={() => { if (!lineError && !invalidMoney) setQuestion(null); }}
-              disabled={!!lineError || invalidMoney}
-            >
-              确认全部明细
+          <p style={{ margin: '2px 0 6px', fontSize: 13 }}>
+            登录：{user.displayName || user.name} · 权限：{role ? `${role}（项目内隔离）` : '未授权'}
+          </p>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <input
+              aria-label="入口快捷提问"
+              placeholder="快捷提问（如跨项目会提示切换）"
+              style={{ ...control, marginBottom: 0, flex: 1 }}
+              value={entryQueryInput}
+              disabled={!projectsLoaded || !projectId}
+              onChange={(e) => setEntryQueryInput(e.target.value)}
+            />
+            <button type="button" onClick={askEntry} disabled={!projectsLoaded || !projectId || busy || !entryQueryInput.trim()}>
+              入口查询
             </button>
+            <button type="button" onClick={() => refresh()} disabled={!projectsLoaded || !projectId || busy}>
+              {activeScreen === '1' ? '查询当前项目' : '同步'}
+            </button>
+          </div>
+          {entryClarify && (
+            <p data-testid="v2-s1-clarify" role="status" style={{ color: '#9a3412', background: '#ffedd5', padding: 6, marginTop: 6 }}>
+              {entryClarify}
+            </p>
           )}
-          <input aria-label="业务日期" type="date" style={control} value={candidate.businessDate} onChange={(e) => set('businessDate', e.target.value)} />
+        </section>
+      )}
 
-          {candidate.items ? (
-            <section data-testid="v2-items">
-              <h3>采购明细（{candidate.items.length} 项）</h3>
-              {candidate.items.map((line, i) => (
-                <div key={i} data-testid="v2-item-line" style={{ border: '1px solid #ccc', padding: 8, marginBottom: 8 }}>
-                  <b>第 {i + 1} 项</b>
-                  <input aria-label={`第 ${i + 1} 项品名`} style={control} value={line.item} onChange={(e) => changeLine(i, 'item', e.target.value)} />
-                  <input aria-label={`第 ${i + 1} 项规格`} placeholder="规格（可留空）" style={control} value={line.spec || ''} onChange={(e) => changeLine(i, 'spec', e.target.value || null)} />
-                  <input aria-label={`第 ${i + 1} 项数量`} style={control} value={line.quantity} onChange={(e) => changeLine(i, 'quantity', e.target.value)} />
-                  <input aria-label={`第 ${i + 1} 项单位`} style={control} value={line.unit} onChange={(e) => changeLine(i, 'unit', e.target.value)} />
-                  <MoneyInput
-                    ariaLabel={`第 ${i + 1} 项成本`}
-                    style={control}
-                    valueCent={line.costCent}
-                    nullable={false}
-                    allowZero={false}
-                    syncKey={syncKey}
-                    onCommitCent={(v) => changeLine(i, 'costCent', v)}
-                    onValidityChange={(inv) => setFieldInvalid(`line:${i}:cost`, inv)}
-                  />
-                  <MoneyInput
-                    ariaLabel={`第 ${i + 1} 项进货单价`}
-                    style={control}
-                    valueCent={line.buyUnitCent}
-                    nullable={true}
-                    allowZero={false}
-                    syncKey={syncKey}
-                    onCommitCent={(v) => changeLine(i, 'buyUnitCent', v)}
-                    onValidityChange={(inv) => setFieldInvalid(`line:${i}:unit`, inv)}
-                  />
-                  <MoneyInput
-                    ariaLabel={`第 ${i + 1} 项结算参考`}
-                    style={control}
-                    valueCent={line.settlementReferenceCent}
-                    nullable={true}
-                    syncKey={syncKey}
-                    onCommitCent={(v) => changeLine(i, 'settlementReferenceCent', v)}
-                    onValidityChange={(inv) => setFieldInvalid(`line:${i}:settle`, inv)}
-                  />
-                  <input aria-label={`第 ${i + 1} 项签收人`} style={control} value={line.recipient || ''} onChange={(e) => changeLine(i, 'recipient', e.target.value || null)} />
-                  {candidate.items.length > 1 && <button type="button" onClick={() => removeLine(i)}>删除第 {i + 1} 项</button>}
+      {error && (
+        <p role="alert" data-testid="v2-error" style={{ color: 'darkred', background: '#fee2e2', padding: 6, borderRadius: 4 }}>
+          {error} {draft && <button type="button" onClick={reload}>重新载入草稿</button>}
+        </p>
+      )}
+
+      {/* 屏②：原话、转写与多行草稿 */}
+      {show('2') && (!['owner', 'site', 'employee'].includes(role) ? (
+        <section data-testid="screen-2" style={compactCard}>
+          <h2>原话与草稿</h2>
+          <p data-testid="v2-draft-denied" role="status">
+            当前角色（{role || '未授权'}）无建单/改单权限；仅现场、员工、老板或超管可录入草稿。
+          </p>
+          <button type="button" disabled>从文字提取候选</button>
+        </section>
+      ) : (
+        <section data-testid="screen-2" style={compactCard}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+            <h2 style={{ margin: 0, fontSize: 16 }}>手填草稿 · {project?.name || '未选项目'}</h2>
+            <button type="button" onClick={listMine} disabled={!projectsLoaded || !projectId}>打开我的草稿</button>
+          </div>
+          <section data-testid="v2-draft">
+            {openDrafts.map((d) => (
+              <button key={d.draftId} type="button" onClick={() => openMine(d.draftId)} style={{ marginRight: 4, marginBottom: 4 }}>
+                #{d.draftId} {d.item} · {d.status}
+              </button>
+            ))}
+            {role === 'employee' && (
+              <select aria-label="业务类型" style={control} value={kind} onChange={(e) => setKind(e.target.value)}>
+                <option value="reimbursement">本人报销</option>
+              </select>
+            )}
+            {role === 'owner' && (
+              <select aria-label="业务类型" style={control} value={kind} onChange={(e) => setKind(e.target.value)}>
+                <option value="purchase">采购</option>
+                <option value="reimbursement">报销</option>
+              </select>
+            )}
+            <textarea
+              aria-label="原话证据"
+              placeholder="可填原话或转写文本，保留供本人核对"
+              value={sourceText}
+              readOnly={!!draft && !['editing', 'returned'].includes(draft.status)}
+              onChange={(e) => setSourceText(e.target.value)}
+              style={{ ...control, minHeight: 46 }}
+            />
+            {draft && draft.status === 'returned' && draft.returnReason && (
+              <p role="alert" data-testid="v2-return-reason" style={{ color: '#9a3412', background: '#ffedd5', padding: 6 }}>
+                退回原因：{draft.returnReason}
+              </p>
+            )}
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
+              <button type="button" disabled={!projectsLoaded || !projectId || busy || !sourceText.trim()} onClick={extract}>
+                从文字提取候选
+              </button>
+              <button type="button" onClick={record} disabled={!projectsLoaded || !projectId || mic === 'requesting' || mic === 'transcribing'}>
+                {mic === 'recording' ? '停止录音并转写' : mic === 'transcribing' ? '正在本机转写…' : '录音一段（本机转写）'}
+              </button>
+              {draft && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    extractSeq.current++;
+                    setDraft(null);
+                    setCandidate(blank(projectId));
+                    setSourceText('');
+                    setQuestion(null);
+                    setInvalidMap({});
+                    setSyncKey((k) => k + 1);
+                  }}
+                >
+                  新建另一笔
+                </button>
+              )}
+            </div>
+            {!asrAvailable && <p role="status" style={{ fontSize: 12, margin: '2px 0 4px', color: '#475569' }}>本机转写未配置，可直接打字或手填。</p>}
+            {question && question.field !== 'quantity' && <p role="status" data-testid="v2-question" style={{ margin: '2px 0 4px' }}>请核对：{question.text}</p>}
+            {question?.field === 'items' && ((candidate.items?.length || 1) + (candidate.omittedItems?.length || 0)) >= 2 && (
+              <button
+                type="button"
+                onClick={() => { if (!lineError && !invalidMoney) setQuestion(null); }}
+                disabled={!!lineError || invalidMoney}
+              >
+                确认全部明细
+              </button>
+            )}
+            <div style={twoCol}>
+              <input aria-label="业务日期" type="date" style={control} value={candidate.businessDate} onChange={(e) => set('businessDate', e.target.value)} />
+              <input aria-label="供应商" placeholder="供应商（未知留空）" style={control} value={candidate.supplier || ''} onChange={(e) => set('supplier', e.target.value || null)} />
+            </div>
+
+            {candidate.items ? (
+              <section data-testid="v2-items">
+                <h3 style={{ margin: '4px 0', fontSize: 14 }}>采购明细（{candidate.items.length} 项）</h3>
+                {candidate.items.map((line, i) => (
+                  <div key={i} data-testid="v2-item-line" style={{ border: '1px solid #ccc', padding: 6, marginBottom: 6 }}>
+                    <b>第 {i + 1} 项</b>
+                    <input aria-label={`第 ${i + 1} 项品名`} style={control} value={line.item} onChange={(e) => changeLine(i, 'item', e.target.value)} />
+                    <input aria-label={`第 ${i + 1} 项规格`} placeholder="规格（可留空）" style={control} value={line.spec || ''} onChange={(e) => changeLine(i, 'spec', e.target.value || null)} />
+                    <input aria-label={`第 ${i + 1} 项数量`} style={control} value={line.quantity} onChange={(e) => changeLine(i, 'quantity', e.target.value)} />
+                    <input aria-label={`第 ${i + 1} 项单位`} style={control} value={line.unit} onChange={(e) => changeLine(i, 'unit', e.target.value)} />
+                    <MoneyInput
+                      ariaLabel={`第 ${i + 1} 项成本`}
+                      style={control}
+                      valueCent={line.costCent}
+                      nullable={false}
+                      allowZero={false}
+                      syncKey={syncKey}
+                      onCommitCent={(v) => changeLine(i, 'costCent', v)}
+                      onValidityChange={(inv) => setFieldInvalid(`line:${i}:cost`, inv)}
+                    />
+                    <MoneyInput
+                      ariaLabel={`第 ${i + 1} 项进货单价`}
+                      style={control}
+                      valueCent={line.buyUnitCent}
+                      nullable={true}
+                      allowZero={false}
+                      syncKey={syncKey}
+                      onCommitCent={(v) => changeLine(i, 'buyUnitCent', v)}
+                      onValidityChange={(inv) => setFieldInvalid(`line:${i}:unit`, inv)}
+                    />
+                    <MoneyInput
+                      ariaLabel={`第 ${i + 1} 项结算参考`}
+                      style={control}
+                      valueCent={line.settlementReferenceCent}
+                      nullable={true}
+                      syncKey={syncKey}
+                      onCommitCent={(v) => changeLine(i, 'settlementReferenceCent', v)}
+                      onValidityChange={(inv) => setFieldInvalid(`line:${i}:settle`, inv)}
+                    />
+                    <input aria-label={`第 ${i + 1} 项签收人`} style={control} value={line.recipient || ''} onChange={(e) => changeLine(i, 'recipient', e.target.value || null)} />
+                    {candidate.items.length > 1 && <button type="button" onClick={() => removeLine(i)}>删除第 {i + 1} 项</button>}
+                  </div>
+                ))}
+                <p>明细成本合计：{candidate.costCent == null ? '待补齐' : `${yuan(candidate.costCent)} 元`}</p>
+              </section>
+            ) : (
+              <>
+                <div style={twoCol}>
+                  <input aria-label="品名" placeholder="品名" style={control} value={candidate.item ?? ''} onChange={(e) => set('item', e.target.value)} />
+                  <input aria-label="规格" placeholder="规格（可留空）" style={control} value={candidate.spec || ''} onChange={(e) => set('spec', e.target.value || null)} />
                 </div>
-              ))}
-              <p>明细成本合计：{candidate.costCent == null ? '待补齐' : `${yuan(candidate.costCent)} 元`}</p>
-            </section>
-          ) : (
-            <>
-              <input aria-label="品名" placeholder="品名" style={control} value={candidate.item ?? ''} onChange={(e) => set('item', e.target.value)} />
-              <input aria-label="规格" placeholder="规格（可留空）" style={control} value={candidate.spec || ''} onChange={(e) => set('spec', e.target.value || null)} />
-              <div style={{ display: 'flex', gap: 8 }}>
-                <input aria-label="数量" placeholder="数量" style={control} value={candidate.quantity ?? ''} onChange={(e) => set('quantity', e.target.value)} />
-                <input aria-label="单位" placeholder="单位" style={control} value={candidate.unit ?? ''} onChange={(e) => set('unit', e.target.value)} />
-              </div>
-            </>
-          )}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
+                  <input aria-label="数量" placeholder="数量" style={control} value={candidate.quantity ?? ''} onChange={(e) => set('quantity', e.target.value)} />
+                  <input aria-label="单位" placeholder="单位" style={control} value={candidate.unit ?? ''} onChange={(e) => set('unit', e.target.value)} />
+                  <input aria-label="签收人" placeholder="签收人" style={control} value={candidate.recipient || ''} onChange={(e) => set('recipient', e.target.value || null)} />
+                </div>
+                <div style={twoCol}>
+                  <label style={{ fontSize: 12 }}>
+                    成本（元）
+                    <MoneyInput
+                      ariaLabel="成本"
+                      style={control}
+                      valueCent={candidate.costCent}
+                      nullable={false}
+                      allowZero={false}
+                      syncKey={syncKey}
+                      onCommitCent={(v) => set('costCent', v)}
+                      onValidityChange={(inv) => setFieldInvalid('cost', inv)}
+                    />
+                  </label>
+                  <label style={{ fontSize: 12 }}>
+                    进货单价（可留空）
+                    <MoneyInput
+                      ariaLabel="进货单价"
+                      style={control}
+                      valueCent={candidate.buyUnitCent}
+                      nullable={true}
+                      allowZero={false}
+                      syncKey={syncKey}
+                      onCommitCent={(v) => set('buyUnitCent', v)}
+                      onValidityChange={(inv) => setFieldInvalid('unit', inv)}
+                    />
+                  </label>
+                </div>
+                <div style={twoCol}>
+                  <label style={{ fontSize: 12 }}>
+                    结算参考（未知留空）
+                    <MoneyInput
+                      ariaLabel="结算参考"
+                      style={control}
+                      valueCent={candidate.settlementReferenceCent}
+                      nullable={true}
+                      syncKey={syncKey}
+                      onCommitCent={(v) => set('settlementReferenceCent', v)}
+                      onValidityChange={(inv) => setFieldInvalid('settle', inv)}
+                    />
+                  </label>
+                  <label style={{ fontSize: 12 }}>
+                    本次实付（未知留空）
+                    <MoneyInput
+                      ariaLabel="本次实付"
+                      style={control}
+                      valueCent={candidate.paidCent}
+                      nullable={true}
+                      syncKey={syncKey}
+                      onCommitCent={(v) => set('paidCent', v)}
+                      onValidityChange={(inv) => setFieldInvalid('paid', inv)}
+                    />
+                  </label>
+                </div>
+              </>
+            )}
 
-          <button type="button" onClick={addLine}>增加明细</button>
-          <input aria-label="供应商" placeholder="供应商（未知留空）" style={control} value={candidate.supplier || ''} onChange={(e) => set('supplier', e.target.value || null)} />
-          {!candidate.items && (
-            <>
-              <input aria-label="签收人" placeholder="签收人（未知留空）" style={control} value={candidate.recipient || ''} onChange={(e) => set('recipient', e.target.value || null)} />
-              <label>
-                成本（元）
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 4 }}>
+              <button type="button" onClick={addLine}>增加明细</button>
+              {candidate.items && (
+                <label style={{ fontSize: 12, flex: 1 }}>
+                  本次实付
+                  <MoneyInput
+                    ariaLabel="本次实付"
+                    style={{ ...control, marginBottom: 0 }}
+                    valueCent={candidate.paidCent}
+                    nullable={true}
+                    syncKey={syncKey}
+                    onCommitCent={(v) => set('paidCent', v)}
+                    onValidityChange={(inv) => setFieldInvalid('paid', inv)}
+                  />
+                </label>
+              )}
+            </div>
+            {((candidate.paidCent != null && candidate.paidCent > 0) || candidate.oldDebt) && (
+              <select aria-label="付款账户" style={control} value={candidate.accountId || ''} onChange={(e) => set('accountId', Number(e.target.value) || null)}>
+                <option value="">选择付款账户</option>
+                {project?.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+              </select>
+            )}
+
+            <label>
+              <input
+                type="checkbox"
+                checked={!!candidate.oldDebt}
+                onChange={(e) => {
+                  setFieldInvalid('oldDebt', false);
+                  set('oldDebt', e.target.checked ? { amountCent: null, targetEventId: null, payee: null } : null);
+                }}
+              />
+              另还旧欠
+            </label>
+            {candidate.oldDebt && (
+              <div data-testid="v2-old-debt">
                 <MoneyInput
-                  ariaLabel="成本"
+                  ariaLabel="另还旧欠金额"
+                  placeholder="旧欠付款金额"
                   style={control}
-                  valueCent={candidate.costCent}
+                  valueCent={candidate.oldDebt.amountCent}
                   nullable={false}
                   allowZero={false}
                   syncKey={syncKey}
-                  onCommitCent={(v) => set('costCent', v)}
-                  onValidityChange={(inv) => setFieldInvalid('cost', inv)}
+                  onCommitCent={(v) => setCandidate((c) => (c.oldDebt ? { ...c, oldDebt: { ...c.oldDebt, amountCent: v } } : c))}
+                  onValidityChange={(inv) => setFieldInvalid('oldDebt', inv)}
                 />
-              </label>
-              <label>
-                进货单价（元，可留空）
-                <MoneyInput
-                  ariaLabel="进货单价"
+                <button type="button" onClick={findOld}>查找可核销原单</button>
+                <select
+                  aria-label="选择旧欠原单"
                   style={control}
-                  valueCent={candidate.buyUnitCent}
-                  nullable={true}
+                  value={candidate.oldDebt.targetEventId || ''}
+                  onChange={(e) => set('oldDebt', { ...candidate.oldDebt, targetEventId: Number(e.target.value) || null })}
+                >
+                  <option value="">请选择业务号、日期及对方</option>
+                  {oldDocs.map((d) => (
+                    <option key={d.eventId} value={d.eventId}>
+                      {d.businessNo} · {d.businessDate} · {d.counterparty || d.payee || '未知'}
+                      {d.payableCent == null ? '' : ` · 余 ${yuan(d.payableCent)} 元`}
+                    </option>
+                  ))}
+                </select>
+                {!candidate.oldDebt.targetEventId && <p role="status">这笔旧欠抵哪张原单？请按业务号选择。</p>}
+              </div>
+            )}
+
+            <label>
+              <input
+                type="checkbox"
+                checked={!!candidate.prepay}
+                onChange={(e) => {
+                  setFieldInvalid('prepay', false);
+                  set('prepay', e.target.checked ? { amountCent: null, sourceCashLineId: null } : null);
+                }}
+              />
+              抵扣已有预付款
+            </label>
+            {candidate.prepay && (
+              <div data-testid="v2-prepay">
+                <MoneyInput
+                  ariaLabel="预付抵扣金额"
+                  placeholder="抵扣金额"
+                  style={control}
+                  valueCent={candidate.prepay.amountCent}
+                  nullable={false}
                   allowZero={false}
                   syncKey={syncKey}
-                  onCommitCent={(v) => set('buyUnitCent', v)}
-                  onValidityChange={(inv) => setFieldInvalid('unit', inv)}
+                  onCommitCent={(v) => setCandidate((c) => (c.prepay ? { ...c, prepay: { ...c.prepay, amountCent: v } } : c))}
+                  onValidityChange={(inv) => setFieldInvalid('prepay', inv)}
                 />
-              </label>
-              <label>
-                结算参考（元，未知留空）
-                <MoneyInput
-                  ariaLabel="结算参考"
+                <input
+                  aria-label="预付款现金行编号"
+                  placeholder="从授权付款记录选择编号"
+                  inputMode="numeric"
                   style={control}
-                  valueCent={candidate.settlementReferenceCent}
-                  nullable={true}
-                  syncKey={syncKey}
-                  onCommitCent={(v) => set('settlementReferenceCent', v)}
-                  onValidityChange={(inv) => setFieldInvalid('settle', inv)}
+                  value={candidate.prepay.sourceCashLineId || ''}
+                  onChange={(e) => set('prepay', { ...candidate.prepay, sourceCashLineId: Number(e.target.value) || null })}
                 />
-              </label>
-            </>
-          )}
+                {!candidate.prepay.sourceCashLineId && <p role="status">抵扣哪笔已付预付款？请先核对付款编号。</p>}
+              </div>
+            )}
 
-          <label>
-            本次实付（元，未知留空）
-            <MoneyInput
-              ariaLabel="本次实付"
-              style={control}
-              valueCent={candidate.paidCent}
-              nullable={true}
-              syncKey={syncKey}
-              onCommitCent={(v) => set('paidCent', v)}
-              onValidityChange={(inv) => setFieldInvalid('paid', inv)}
-            />
-          </label>
-          {((candidate.paidCent != null && candidate.paidCent > 0) || candidate.oldDebt) && (
-            <select aria-label="付款账户" style={control} value={candidate.accountId || ''} onChange={(e) => set('accountId', Number(e.target.value) || null)}>
-              <option value="">选择付款账户</option>
-              {project?.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-            </select>
-          )}
+            {draft && (
+              <p data-testid="v2-draft-status">
+                草稿 #{draft.draftId} · 第 {draft.revision} 版 · {draft.status}
+                {dirty ? ' · 有未保存修改' : ''}
+              </p>
+            )}
 
-          <label>
-            <input
-              type="checkbox"
-              checked={!!candidate.oldDebt}
-              onChange={(e) => {
-                setFieldInvalid('oldDebt', false);
-                set('oldDebt', e.target.checked ? { amountCent: null, targetEventId: null, payee: null } : null);
-              }}
-            />
-            另还旧欠
-          </label>
-          {candidate.oldDebt && (
-            <div data-testid="v2-old-debt">
-              <MoneyInput
-                ariaLabel="另还旧欠金额"
-                placeholder="旧欠付款金额"
-                style={control}
-                valueCent={candidate.oldDebt.amountCent}
-                nullable={false}
-                allowZero={false}
-                syncKey={syncKey}
-                onCommitCent={(v) => setCandidate((c) => (c.oldDebt ? { ...c, oldDebt: { ...c.oldDebt, amountCent: v } } : c))}
-                onValidityChange={(inv) => setFieldInvalid('oldDebt', inv)}
-              />
-              <button onClick={findOld}>查找可核销原单</button>
-              <select
-                aria-label="选择旧欠原单"
-                style={control}
-                value={candidate.oldDebt.targetEventId || ''}
-                onChange={(e) => set('oldDebt', { ...candidate.oldDebt, targetEventId: Number(e.target.value) || null })}
-              >
-                <option value="">请选择业务号、日期及对方</option>
-                {oldDocs.map((d) => (
-                  <option key={d.eventId} value={d.eventId}>
-                    {d.businessNo} · {d.businessDate} · {d.counterparty || d.payee || '未知'}
-                    {d.payableCent == null ? '' : ` · 余 ${yuan(d.payableCent)} 元`}
-                  </option>
+            {conflict && (
+              <div data-testid="v2-conflict" style={{ border: '2px solid #dc2626', background: '#fef2f2', padding: 8, marginBottom: 8 }}>
+                <p style={{ margin: '0 0 6px', fontWeight: 700 }}>
+                  版本冲突（第 {conflict.remote.revision} 版已先提交），请选择保留方案：
+                </p>
+                <p style={{ margin: '0 0 6px' }}>
+                  本页：{conflict.local.item} / {conflict.local.recipient || '未知'} / {yuan(conflict.local.costCent)} 元；
+                  服务端：{conflict.remote.candidate.item} / {conflict.remote.candidate.recipient || '未知'} / {yuan(conflict.remote.candidate.costCent)} 元
+                </p>
+                <button type="button" onClick={chooseLocal}>保留本页输入并用新版本保存</button>{' '}
+                <button type="button" onClick={chooseRemote}>采用服务端版本</button>
+              </div>
+            )}
+
+            {outboxItems.length > 0 && (
+              <div data-testid="v2-outbox" style={{ border: '1px solid #d97706', background: '#fffbeb', padding: 8, marginBottom: 8 }}>
+                <b>离线待发队列（{outboxItems.length} 笔，Dexie 本地已保存）</b>
+                {outboxItems.map((o) => (
+                  <p key={o.requestKey} style={{ margin: '2px 0', fontSize: 13 }}>
+                    {o.action} · {o.status} · {o.requestKey.slice(0, 18)}
+                  </p>
                 ))}
-              </select>
-              {!candidate.oldDebt.targetEventId && <p role="status">这笔旧欠抵哪张原单？请按业务号选择。</p>}
-            </div>
-          )}
+                <button type="button" onClick={replayOutbox} disabled={busy}>立即重发离线队列</button>
+              </div>
+            )}
 
-          <label>
-            <input
-              type="checkbox"
-              checked={!!candidate.prepay}
-              onChange={(e) => {
-                setFieldInvalid('prepay', false);
-                set('prepay', e.target.checked ? { amountCent: null, sourceCashLineId: null } : null);
-              }}
-            />
-            抵扣已有预付款
-          </label>
-          {candidate.prepay && (
-            <div data-testid="v2-prepay">
-              <MoneyInput
-                ariaLabel="预付抵扣金额"
-                placeholder="抵扣金额"
+            {abandonedItems.length > 0 && (
+              <div data-testid="v2-abandoned" style={{ border: '1px solid #94a3b8', background: '#f8fafc', padding: 8, marginBottom: 8 }}>
+                <b>已放弃本地版本（{abandonedItems.length} 条可找回）</b>
+                {abandonedItems.map((ab) => (
+                  <div key={ab.id} style={{ marginTop: 4 }}>
+                    <button type="button" onClick={() => restoreAbandoned(ab)}>
+                      找回此版本（{ab.candidate?.item} / {ab.candidate?.recipient || '未知'}）
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {quantityError && <p role="status">{quantityError}</p>}
+            {(invalidMoney || lineError) && <p role="alert">明细或金额无效，请逐项核对后保存。</p>}
+            {!draft ? (
+              <button
+                type="button"
+                disabled={busy || !!quantityError || invalidMoney || !!lineError || !candidate.costCent || !projectId || candidate.projectId !== projectId || question?.field === 'items' || question?.field === 'projectId'}
+                onClick={create}
                 style={control}
-                valueCent={candidate.prepay.amountCent}
+              >
+                生成草稿
+              </button>
+            ) : (
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  disabled={busy || !!quantityError || invalidMoney || !!lineError || !candidate.costCent || draft.status === 'pending' || draft.status === 'approved'}
+                  onClick={save}
+                  style={{ ...control, flex: 1 }}
+                >
+                  保存本页修改
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || !!quantityError || invalidMoney || !!lineError || !candidate.costCent || dirty || draft.status === 'pending' || draft.status === 'approved'}
+                  onClick={submit}
+                  style={{ ...control, flex: 1 }}
+                >
+                  提交财务审批
+                </button>
+                <button type="button" disabled={busy} onClick={reload}>重新加载当前草稿</button>
+              </div>
+            )}
+          </section>
+        </section>
+      ))}
+
+      {/* 屏③：待办与逐项审批（含调整单） */}
+      {show('3') && ['finance', 'owner'].includes(role) && (
+        <section data-testid="screen-3" style={compactCard}>
+          <section data-testid="v2-pending">
+            <h2>待审草稿 · {project?.name}</h2>
+            <button type="button" onClick={() => refresh()} disabled={busy || !projectId}>刷新待办</button>
+            {lostReceiptReqKey && (
+              <div data-testid="v2-lost-receipt" style={{ border: '1px solid #d97706', background: '#fffbeb', padding: 8, marginTop: 6 }}>
+                <p style={{ margin: '0 0 4px' }}>操作响应可能已丢失（requestKey：{lostReceiptReqKey}）</p>
+                <button type="button" onClick={() => lookupReceiptByKey(lostReceiptReqKey)}>按原请求标识查回</button>
+              </div>
+            )}
+            {pending.length === 0 && (
+              <p data-testid="v2-pending-empty" role="status">当前无待审草稿。</p>
+            )}
+            {pending.map((p) => (
+              <article key={p.draftId} style={{ border: '1px solid #ccc', padding: 8, marginTop: 6 }}>
+                <b>#{p.draftId} {p.candidate.item}</b>
+                <p>
+                  项目 {project.name} · 成本 {yuan(p.candidate.costCent)} 元 · 本单实付 {p.candidate.paidCent == null ? '未知' : `${yuan(p.candidate.paidCent)} 元`} · 另还旧欠 {p.candidate.oldDebt?.amountCent == null ? '0.00' : yuan(p.candidate.oldDebt.amountCent)} 元 · 预计本单剩余应付 {formatExpectedRemaining(p.candidate)} 元
+                </p>
+                <p>旧欠原单业务号：{p.oldDebtBusinessNo || (p.candidate.oldDebt ? '待核原单' : '无')}</p>
+                {(p.candidate.items || [{ item: p.candidate.item, costCent: p.candidate.costCent, spec: p.candidate.spec }]).map((line, i) => (
+                  <p key={i}>第 {i + 1} 项：{line.item}{line.spec ? `（${line.spec}）` : ''} · {yuan(line.costCent)} 元</p>
+                ))}
+                <input
+                  aria-label="退回原因"
+                  placeholder="退回原因（退回时必填，至少2字）"
+                  style={control}
+                  value={returnNotes[p.draftId] ?? '退回补正'}
+                  onChange={(e) => setReturnNotes((n) => ({ ...n, [p.draftId]: e.target.value }))}
+                />
+                <button type="button" onClick={() => decide(p, true)} disabled={busy}>审批过账</button>{' '}
+                <button type="button" onClick={() => decide(p, false)} disabled={busy}>退回</button>
+              </article>
+            ))}
+            {role === 'owner' && (
+              <>
+                <h3>预付抵扣撤销待审</h3>
+                {prepayUndoPending.map((r) => (
+                  <article key={r.adjustmentId}>
+                    <p>业务号 {r.businessNo} · 草稿 #{r.draftId} · 原因：{r.reason}</p>
+                    <button type="button" onClick={() => decideUndo(r, true)} disabled={busy}>批准解除抵扣</button>
+                    <button type="button" onClick={() => decideUndo(r, false)} disabled={busy}>拒绝解除抵扣</button>
+                  </article>
+                ))}
+              </>
+            )}
+          </section>
+
+          <section data-testid="v2-adjustments" style={{ marginTop: 10 }}>
+            <h2>预付 / 独立付款 / 退款与调整单</h2>
+            {role === 'finance' && (
+              <p data-testid="v2-adj-finance-readonly" role="status" style={{ fontSize: 13, color: '#9a3412' }}>
+                调整单仅限老板或超管审批（财务仅可发起）。
+              </p>
+            )}
+            <div style={{ border: '1px solid #ccc', padding: 8, marginBottom: 8 }}>
+              <select
+                aria-label="登记类型"
+                style={control}
+                value={adjForm.kind}
+                onChange={(e) => setAdjForm((f) => ({ ...f, kind: e.target.value }))}
+              >
+                <option value="prepay">预付登记</option>
+                <option value="standalone">独立付款</option>
+                <option value="refund">退款登记</option>
+              </select>
+              <MoneyInput
+                ariaLabel="调整单金额"
+                placeholder="金额（元）"
+                style={control}
+                valueCent={adjForm.amountCent}
                 nullable={false}
                 allowZero={false}
                 syncKey={syncKey}
-                onCommitCent={(v) => setCandidate((c) => (c.prepay ? { ...c, prepay: { ...c.prepay, amountCent: v } } : c))}
-                onValidityChange={(inv) => setFieldInvalid('prepay', inv)}
+                onCommitCent={(v) => setAdjForm((f) => ({ ...f, amountCent: v }))}
+                onValidityChange={(inv) => setFieldInvalid('adjAmount', inv)}
               />
-              <input
-                aria-label="预付款现金行编号"
-                placeholder="从授权付款记录选择编号"
-                inputMode="numeric"
+              <select
+                aria-label="登记账户"
                 style={control}
-                value={candidate.prepay.sourceCashLineId || ''}
-                onChange={(e) => set('prepay', { ...candidate.prepay, sourceCashLineId: Number(e.target.value) || null })}
-              />
-              {!candidate.prepay.sourceCashLineId && <p role="status">抵扣哪笔已付预付款？请先核对付款编号。</p>}
-            </div>
-          )}
-
-          {draft && (
-            <p data-testid="v2-draft-status">
-              草稿 #{draft.draftId} · 第 {draft.revision} 版 · {draft.status}
-              {dirty ? ' · 有未保存修改' : ''}
-            </p>
-          )}
-          {conflict && (
-            <div data-testid="v2-conflict">
-              <p>
-                本页：{conflict.local.item} / {conflict.local.recipient || '未知'}；服务端：{conflict.remote.candidate.item} / {conflict.remote.candidate.recipient || '未知'}
-              </p>
-              <button onClick={chooseLocal}>保留本页输入并用新版本保存</button>
-              <button onClick={chooseRemote}>采用服务端版本</button>
-            </div>
-          )}
-          {quantityError && <p role="status">{quantityError}</p>}
-          {(invalidMoney || lineError) && <p role="alert">明细或金额无效，请逐项核对后保存。</p>}
-          {!draft ? (
-            <button
-              disabled={busy || !!quantityError || invalidMoney || !!lineError || !candidate.costCent || !projectId || candidate.projectId !== projectId || question?.field === 'items' || question?.field === 'projectId'}
-              onClick={create}
-              style={control}
-            >
-              生成草稿
-            </button>
-          ) : (
-            <>
-              <button
-                disabled={busy || !!quantityError || invalidMoney || !!lineError || !candidate.costCent || draft.status === 'pending' || draft.status === 'approved'}
-                onClick={save}
-                style={control}
+                value={adjForm.accountId || ''}
+                onChange={(e) => setAdjForm((f) => ({ ...f, accountId: Number(e.target.value) || 0 }))}
               >
-                保存本页修改
+                <option value="">选择收付款账户</option>
+                {project?.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+              </select>
+              <input aria-label="收付款日期" type="date" style={control} value={adjForm.payDate} onChange={(e) => setAdjForm((f) => ({ ...f, payDate: e.target.value }))} />
+              <input aria-label="往来方" placeholder="供应商/往来方（选填）" style={control} value={adjForm.counterparty} onChange={(e) => setAdjForm((f) => ({ ...f, counterparty: e.target.value }))} />
+              <input aria-label="登记说明" placeholder="事由/说明" style={control} value={adjForm.reason} onChange={(e) => setAdjForm((f) => ({ ...f, reason: e.target.value }))} />
+              <button type="button" onClick={registerAdj} disabled={busy || adjForm.amountCent == null || !adjForm.accountId || !!invalidMap.adjAmount} style={control}>
+                提交登记（待老板审批）
               </button>
-              <button
-                disabled={busy || !!quantityError || invalidMoney || !!lineError || !candidate.costCent || dirty || draft.status === 'pending' || draft.status === 'approved'}
-                onClick={submit}
-                style={control}
-              >
-                提交财务审批
-              </button>
-              <button disabled={busy} onClick={reload}>重新加载当前草稿</button>
-            </>
-          )}
+            </div>
+            {adjustments.map((a) => (
+              <article key={a.adjustmentId} style={{ border: '1px solid #eee', padding: 8, marginBottom: 6 }}>
+                <b>#{a.adjustmentId} · {a.kind} · {a.status}</b>
+                {a.amountCent != null && <span> · {yuan(a.amountCent)} 元</span>}
+                {a.targetBusinessNo && <span> · 原单 {a.targetBusinessNo}</span>}
+                <p>原因：{a.reason}{a.selfApproved ? '（自批）' : ''}</p>
+                {a.status === 'pending' && role === 'owner' && (
+                  <>
+                    <button type="button" onClick={() => decideAdj(a, true)} disabled={busy}>批准调整</button>{' '}
+                    <button type="button" onClick={() => decideAdj(a, false)} disabled={busy}>拒绝调整</button>
+                  </>
+                )}
+              </article>
+            ))}
+          </section>
         </section>
       )}
 
-      {['finance', 'owner'].includes(role) && (
-        <section data-testid="v2-pending">
-          <h2>待审草稿</h2>
-          <button onClick={() => refresh()} disabled={busy}>刷新待办</button>
-          {pending.map((p) => (
-            <article key={p.draftId} style={{ border: '1px solid #ccc', padding: 12, marginTop: 8 }}>
-              <b>#{p.draftId} {p.candidate.item}</b>
-              <p>
-                项目 {project.name} · 成本 {yuan(p.candidate.costCent)} 元 · 本单实付 {p.candidate.paidCent == null ? '未知' : `${yuan(p.candidate.paidCent)} 元`} · 另还旧欠 {p.candidate.oldDebt?.amountCent == null ? '0.00' : yuan(p.candidate.oldDebt.amountCent)} 元 · 预计本单剩余应付 {formatExpectedRemaining(p.candidate)} 元
-              </p>
-              <p>旧欠原单业务号：{oldDocs.find((d) => d.eventId === p.candidate.oldDebt?.targetEventId)?.businessNo || p.candidate.oldDebt?.targetEventId || '无'}</p>
-              {(p.candidate.items || [{ item: p.candidate.item, costCent: p.candidate.costCent, spec: p.candidate.spec }]).map((line, i) => (
-                <p key={i}>第 {i + 1} 项：{line.item}{line.spec ? `（${line.spec}）` : ''} · {yuan(line.costCent)} 元</p>
-              ))}
-              <button onClick={() => decide(p, true)} disabled={busy}>审批过账</button>{' '}
-              <button onClick={() => decide(p, false)} disabled={busy}>退回</button>
-            </article>
-          ))}
-          {role === 'owner' && (
-            <>
-              <h3>预付抵扣撤销待审</h3>
-              {prepayUndoPending.map((r) => (
-                <article key={r.adjustmentId}>
-                  <p>业务号 {r.businessNo} · 草稿 #{r.draftId} · 原因：{r.reason}</p>
-                  <button onClick={() => decideUndo(r, true)} disabled={busy}>批准解除抵扣</button>
-                  <button onClick={() => decideUndo(r, false)} disabled={busy}>拒绝解除抵扣</button>
-                </article>
-              ))}
-            </>
-          )}
-        </section>
-      )}
-
-      {['finance', 'owner'].includes(role) && (
-        <section data-testid="v2-adjustments">
-          <h2>预付 / 独立付款 / 退款与调整单</h2>
-          <div style={{ border: '1px solid #ccc', padding: 8, marginBottom: 8 }}>
-            <select
-              aria-label="登记类型"
-              style={control}
-              value={adjForm.kind}
-              onChange={(e) => setAdjForm((f) => ({ ...f, kind: e.target.value }))}
-            >
-              <option value="prepay">预付登记</option>
-              <option value="standalone">独立付款</option>
-              <option value="refund">退款登记</option>
-            </select>
-            <MoneyInput
-              ariaLabel="调整单金额"
-              placeholder="金额（元）"
-              style={control}
-              valueCent={adjForm.amountCent}
-              nullable={false}
-              allowZero={false}
-              syncKey={syncKey}
-              onCommitCent={(v) => setAdjForm((f) => ({ ...f, amountCent: v }))}
-              onValidityChange={(inv) => setFieldInvalid('adjAmount', inv)}
+      {/* 屏④：回执与按原请求标识查回 */}
+      {show('4') && (
+        <section data-testid="screen-4" style={compactCard}>
+          <h2>正式回执 · {project?.name || '未选项目'}</h2>
+          <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+            <input
+              aria-label="按请求标识查回回执"
+              placeholder="输入 requestKey 查回（如回执丢失）"
+              style={{ ...control, marginBottom: 0, flex: 1 }}
+              value={receiptLookupKey}
+              onChange={(e) => setReceiptLookupKey(e.target.value)}
             />
-            <select
-              aria-label="登记账户"
-              style={control}
-              value={adjForm.accountId || ''}
-              onChange={(e) => setAdjForm((f) => ({ ...f, accountId: Number(e.target.value) || 0 }))}
-            >
-              <option value="">选择收付款账户</option>
-              {project?.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-            </select>
-            <input aria-label="收付款日期" type="date" style={control} value={adjForm.payDate} onChange={(e) => setAdjForm((f) => ({ ...f, payDate: e.target.value }))} />
-            <input aria-label="往来方" placeholder="供应商/往来方（选填）" style={control} value={adjForm.counterparty} onChange={(e) => setAdjForm((f) => ({ ...f, counterparty: e.target.value }))} />
-            <input aria-label="登记说明" placeholder="事由/说明" style={control} value={adjForm.reason} onChange={(e) => setAdjForm((f) => ({ ...f, reason: e.target.value }))} />
-            <button type="button" onClick={registerAdj} disabled={busy || adjForm.amountCent == null || !adjForm.accountId || !!invalidMap.adjAmount} style={control}>
-              提交登记（待老板审批）
+            <button type="button" onClick={() => lookupReceiptByKey()} disabled={busy || !receiptLookupKey.trim()}>
+              查回回执
             </button>
           </div>
-          {adjustments.map((a) => (
-            <article key={a.adjustmentId} style={{ border: '1px solid #eee', padding: 8, marginBottom: 6 }}>
-              <b>#{a.adjustmentId} · {a.kind} · {a.status}</b>
-              {a.amountCent != null && <span> · {yuan(a.amountCent)} 元</span>}
-              {a.targetBusinessNo && <span> · 原单 {a.targetBusinessNo}</span>}
-              <p>原因：{a.reason}{a.selfApproved ? '（自批）' : ''}</p>
-              {a.status === 'pending' && role === 'owner' && (
-                <>
-                  <button type="button" onClick={() => decideAdj(a, true)} disabled={busy}>批准调整</button>{' '}
-                  <button type="button" onClick={() => decideAdj(a, false)} disabled={busy}>拒绝调整</button>
-                </>
-              )}
-            </article>
-          ))}
-        </section>
-      )}
-
-      {projectId > 0 && (
-        <section data-testid="v2-query">
-          <h2>正式业务查回</h2>
-          <button onClick={() => refresh()} disabled={busy}>查询当前项目</button>
-          <input aria-label="查账问题" style={control} value={queryInput} onChange={(e) => setQueryInput(e.target.value)} placeholder="如：电表成本？那进货价呢？" />
-          <button onClick={ask} disabled={busy || !queryInput.trim()}>提问查账</button>
-          {queryAnswers.map(({ text, result }, i) => (
-            <article key={i} data-testid="v2-query-answer">
-              <p>问：{text}</p>
-              {result.metric === 'costAndCash' ? (
-                <p>新增成本 {yuan(result.costCent)} 元 · 现金流出 {yuan(result.cashOutflowCent)} 元</p>
-              ) : ['needItem', 'needMetric', 'projectSelectionRequired'].includes(result.status) ? (
-                <p>{result.question}</p>
-              ) : result.status === 'missing' ? (
-                <p>未查到 {result.item || ''}</p>
-              ) : (
-                <>
-                  <p>品名 {result.item} · 指标 {result.metric === 'buyUnit' ? '进货单价' : result.metric === 'settleUnit' ? '结算参考' : '行成本'}</p>
-                  {result.rows?.map((r, j) => (
-                    <p key={j}>
-                      {r.businessNo} · {r.item} {r.quantity}{r.unit}
-                      {result.metric === 'buyUnit' && <span> · 进货单价 {r.buyUnitCent == null ? '未知' : yuan(r.buyUnitCent) + ' 元'}</span>}
-                      {result.metric === 'settleUnit' && <span> · 参考额 {r.settlementReferenceCent == null ? '未知' : yuan(r.settlementReferenceCent) + ' 元'}</span>}
-                      {result.metric === 'cost' && 'costCent' in r && <span> · 行成本 {yuan(r.costCent)} 元</span>}
-                      {r.paymentAllocation === 'unallocated' && <span> · 行实付未分摊</span>}
-                    </p>
-                  ))}
-                  {result.documents?.filter((d) => 'paidCent' in d).map((d) => (
-                    <p key={d.draftId}>
-                      整单 {d.businessNo} 本单实付 {d.paidCent === null ? '未知' : `${yuan(d.paidCent)} 元`}
-                    </p>
-                  ))}
-                  {result.note && <p>{result.note}</p>}
-                </>
-              )}
-            </article>
-          ))}
-          {facts.map((f) => (
-            <article key={`${f.id}/${f.lineIndex ?? 0}`}>
-              <b>{f.item}</b>{f.spec ? `（${f.spec}）` : ''} · {f.quantity}{f.unit} · {f.businessNo}
-              {'costCent' in f && <span> · 行成本 {yuan(f.costCent)} 元</span>}
-              {f.paymentAllocation === 'unallocated' && <span> · 行实付未分摊</span>}
-            </article>
-          ))}
-          {documents.filter((d) => 'paidCent' in d).map((d) => (
-            <p key={d.draftId}>
-              整单 {d.businessNo} · 本单实付 {d.paidCent === null ? '未知' : `${yuan(d.paidCent)} 元`}
-              {d.paidCent > 0 ? '（未按行分摊）' : ''}
-            </p>
-          ))}
-          {['finance', 'owner'].includes(role) && documents.some((d) => d.prepayLinkId) && (
-            <div>
-              <label>
-                解除预付抵扣原因
-                <input aria-label="解除预付抵扣原因" style={control} value={undoReason} onChange={(e) => setUndoReason(e.target.value)} />
-              </label>
-              {documents.filter((d) => d.prepayLinkId).map((d) => (
-                <button key={d.draftId} disabled={busy || undoReason.trim().length < 2} onClick={() => requestUndo(d)}>
-                  申请解除 {d.businessNo} 的预付抵扣
-                </button>
+          {receiptView ? (
+            <article data-testid="v2-receipt" style={{ border: '1px solid #16a34a', background: '#f0fdf4', padding: 8 }}>
+              <p style={{ margin: '0 0 4px' }}>
+                项目：{receiptView.projectName || project?.name} · 业务号：<b>{receiptView.businessNo}</b>
+                {receiptView.replay ? '（幂等查回）' : ''}
+              </p>
+              <p style={{ margin: '0 0 4px', fontSize: 13 }}>
+                请求标识：<span data-testid="v2-receipt-reqkey">{receiptView.requestKey}</span>
+              </p>
+              <p style={{ margin: '0 0 4px' }}>
+                确认成本：{yuan(receiptView.costCent)} 元 · 本单实付：{receiptView.paidCent == null ? '未知' : `${yuan(receiptView.paidCent)} 元`}
+              </p>
+              {receiptView.receipts?.map((rc, idx) => (
+                <p key={idx} style={{ margin: '2px 0', fontSize: 13 }}>
+                  {rc.role}：{rc.businessNo || '抵扣关联'} · {yuan(rc.amountCent)} 元
+                </p>
               ))}
-            </div>
+            </article>
+          ) : (
+            <p style={{ fontSize: 13, color: '#64748b', margin: 0 }}>审批过账或按请求标识查回后在此展示业务回执。</p>
           )}
         </section>
       )}
 
-      {['finance', 'owner'].includes(role) && (
-        <section data-testid="v2-invoices">
+      {/* 屏⑤：正式业务查账与来源单据（管理角色无任何金额键/0元占位） */}
+      {show('5') && projectId > 0 && (
+        <section data-testid="screen-5" style={compactCard}>
+          <section data-testid="v2-query">
+            <h2>正式业务查回 · {project?.name}</h2>
+            <button type="button" onClick={() => refresh()} disabled={busy || !projectId}>查询当前项目</button>
+            <input aria-label="查账问题" style={control} value={queryInput} onChange={(e) => setQueryInput(e.target.value)} placeholder="如：电表成本？那进货价呢？" />
+            <button type="button" onClick={ask} disabled={busy || !queryInput.trim() || !projectId}>提问查账</button>
+            {queryAnswers.map(({ text, result }, i) => (
+              <article key={i} data-testid="v2-query-answer" style={{ borderTop: '1px solid #e2e8f0', paddingTop: 6, marginTop: 6 }}>
+                <p style={{ margin: '2px 0' }}>问：{text} {result.periodLabel ? `（统计期间：${result.periodLabel}）` : ''}</p>
+                {['needItem', 'needMetric', 'projectSelectionRequired'].includes(result.status) ? (
+                  <p>{result.question}</p>
+                ) : result.status === 'missing' ? (
+                  <p>未查到 {result.item || ''}</p>
+                ) : result.metric === 'costAndCash' ? (
+                  <p>新增成本 {yuan(result.costCent)} 元 · 现金流出 {yuan(result.cashOutflowCent)} 元</p>
+                ) : (
+                  <>
+                    <p>品名 {result.item} · 指标 {result.metric === 'buyUnit' ? '进货单价' : result.metric === 'settleUnit' ? '结算参考' : result.metric === 'ownPaid' ? '本单实付' : '行成本'}</p>
+                    {result.rows?.map((r, j) => (
+                      <p key={j}>
+                        {r.businessNo} · {r.item} {r.quantity}{r.unit}
+                        {result.metric === 'buyUnit' && 'buyUnitCent' in r && <span> · 进货单价 {r.buyUnitCent == null ? '未知' : yuan(r.buyUnitCent) + ' 元'}</span>}
+                        {result.metric === 'settleUnit' && 'settlementReferenceCent' in r && <span> · 参考额 {r.settlementReferenceCent == null ? '未知' : yuan(r.settlementReferenceCent) + ' 元'}</span>}
+                        {result.metric === 'cost' && 'costCent' in r && <span> · 行成本 {yuan(r.costCent)} 元</span>}
+                        {r.paymentAllocation === 'unallocated' && <span> · 行实付未分摊</span>}
+                      </p>
+                    ))}
+                    {role !== 'manager' && result.documents?.filter((d) => 'paidCent' in d).map((d) => (
+                      <p key={d.draftId}>
+                        整单 {d.businessNo} 本单实付 {d.paidCent === null ? '未知' : `${yuan(d.paidCent)} 元`}
+                      </p>
+                    ))}
+                    {result.note && <p>{result.note}</p>}
+                  </>
+                )}
+              </article>
+            ))}
+            {facts.map((f) => (
+              <article key={`${f.id}/${f.lineIndex ?? 0}`}>
+                <b>{f.item}</b>{f.spec ? `（${f.spec}）` : ''} · {f.quantity}{f.unit} · {f.businessNo}
+                {f.supplier ? ` · 供应：${f.supplier}` : ''}
+                {role !== 'manager' && 'costCent' in f && <span> · 行成本 {yuan(f.costCent)} 元</span>}
+                {role !== 'manager' && f.paymentAllocation === 'unallocated' && <span> · 行实付未分摊</span>}
+              </article>
+            ))}
+            {role !== 'manager' && documents.filter((d) => 'paidCent' in d).map((d) => (
+              <p key={d.draftId}>
+                整单 {d.businessNo} · 本单实付 {d.paidCent === null ? '未知' : `${yuan(d.paidCent)} 元`}
+                {d.paidCent > 0 ? '（未按行分摊）' : ''}
+              </p>
+            ))}
+            {['finance', 'owner'].includes(role) && documents.some((d) => d.prepayLinkId) && (
+              <div>
+                <label>
+                  解除预付抵扣原因
+                  <input aria-label="解除预付抵扣原因" style={control} value={undoReason} onChange={(e) => setUndoReason(e.target.value)} />
+                </label>
+                {documents.filter((d) => d.prepayLinkId).map((d) => (
+                  <button type="button" key={d.draftId} disabled={busy || undoReason.trim().length < 2} onClick={() => requestUndo(d)}>
+                    申请解除 {d.businessNo} 的预付抵扣
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+        </section>
+      )}
+
+      {show('3') && ['finance', 'owner'].includes(role) && (
+        <section data-testid="v2-invoices" style={compactCard}>
           <h2>开票台账</h2>
-          <button onClick={() => refresh()}>刷新开票记录</button>
+          <button type="button" onClick={() => refresh()}>刷新开票记录</button>
           {invoices.map((i) => <p key={i.id}>{i.internal_no} · {i.invoice_date} · 票面 {yuan(i.billed_cent)} 元 · 记录已付 {yuan(i.paid_cent)} 元（不自动生成现金）</p>)}
           {role === 'finance' && (
             <>
@@ -1087,14 +1591,14 @@ export default function V2Page() {
                 onCommitCent={(v) => setInvoiceForm((f) => ({ ...f, billedCent: v }))}
                 onValidityChange={(inv) => setFieldInvalid('invoiceBilled', inv)}
               />
-              <button onClick={saveInvoice} disabled={busy || invoiceForm.billedCent == null || !!invalidMap.invoiceBilled}>保存开票记录</button>
+              <button type="button" onClick={saveInvoice} disabled={busy || invoiceForm.billedCent == null || !!invalidMap.invoiceBilled}>保存开票记录</button>
             </>
           )}
         </section>
       )}
 
-      {projectId > 0 && documents.some((d) => d.docId) && (
-        <section data-testid="v2-attachments">
+      {show('5') && projectId > 0 && documents.some((d) => d.docId) && (
+        <section data-testid="v2-attachments" style={compactCard}>
           <h2>业务附件</h2>
           <select
             aria-label="附件关联业务号"
@@ -1120,7 +1624,7 @@ export default function V2Page() {
           {role !== 'manager' && (
             <>
               <input aria-label="选择业务附件" type="file" accept=".pdf,.png,.jpg,.jpeg" onChange={(e) => setAttachmentFile(e.target.files?.[0] || null)} />
-              <button disabled={!attachmentDocId || !attachmentFile} onClick={uploadAttachment}>上传附件到本机隔离存储</button>
+              <button type="button" disabled={!attachmentDocId || !attachmentFile} onClick={uploadAttachment}>上传附件到本机隔离存储</button>
             </>
           )}
         </section>

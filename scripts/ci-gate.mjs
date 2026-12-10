@@ -63,8 +63,10 @@ const M24_CLEAN_FILES = new Set([
   'lib/audit.mjs',
   'lib/ledger-writer.mjs',
   'lib/v2-admin.mjs',
+  'lib/v2-context.mjs',
   'lib/v2-extract.mjs',
   'lib/v2-numeral.mjs',
+  'lib/v2-outbox.mjs',
   'lib/v2-policy.mjs',
   'lib/v2-project.mjs',
   'lib/v2-query.mjs',
@@ -76,6 +78,7 @@ const M24_CLEAN_FILES = new Set([
   'tests/m1-security-matrix.test.mjs',
   'tests/m2-text-draft.test.mjs',
   'tests/m3-accounting.test.mjs',
+  'tests/m4-ui-offline.test.mjs',
   'tests/regression/m0-failing-assertions.test.mjs',
   'tests/rg09-baseline.test.mjs',
 ]);
