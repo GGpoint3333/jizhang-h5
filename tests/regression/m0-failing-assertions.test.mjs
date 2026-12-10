@@ -43,7 +43,6 @@ before(async () => {
     env: {
       ...process.env,
       JIZHANG_DB: dbFile,
-      JIZHANG_V2_ENABLED: '1',
       JIZHANG_V2_ATTACHMENT_DIR: join(workDir, 'attachment'),
     },
     stdio: 'ignore',
@@ -68,16 +67,15 @@ before(async () => {
 
   const pw = 'Audit-Local-Only-12';
   await post(admin, '/api/auth', { action: 'bootstrap', loginSubject: 'm0-admin', password: pw, displayName: '管理' });
-  pA = (await post(admin, '/api/admin', { action: 'create_project', code: 'A', name: '合成项目A' })).body.projectId;
-  pB = (await post(admin, '/api/admin', { action: 'create_project', code: 'B', name: '合成项目B' })).body.projectId;
-  acc = (await post(admin, '/api/admin', { action: 'create_account', code: 'CASH', name: '合成现金', kind: 'company' })).body.accountId;
-  await post(admin, '/api/admin', { action: 'link_account', projectId: pA, accountId: acc });
-  await post(admin, '/api/admin', { action: 'link_account', projectId: pB, accountId: acc });
+  pA = (await v2(admin, 'createProject', { code: 'A', name: '合成项目A' })).body.projectId;
+  pB = (await v2(admin, 'createProject', { code: 'B', name: '合成项目B' })).body.projectId;
+  acc = (await v2(admin, 'createAccount', { code: 'CASH', name: '合成现金', kind: 'company' })).body.accountId;
+  await v2(admin, 'linkAccount', { projectId: pA, accountId: acc });
+  await v2(admin, 'linkAccount', { projectId: pB, accountId: acc });
 
   for (const [c, role] of [[site, 'site'], [emp, 'employee'], [fin, 'finance'], [manager, 'manager']]) {
     const name = `m0-${role}`;
-    const u = await post(admin, '/api/users', {
-      action: 'create_user',
+    const u = await v2(admin, 'createUser', {
       loginSubject: name,
       password: pw,
       displayName: name,

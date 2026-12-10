@@ -1,61 +1,88 @@
 import { db, json, body, currentUser, fail } from '@/lib/api.mjs';
-import { Input, parse, projects, grantRole, revokeRole, createDraft, readDraft, editDraft, reextractDraft,
+import {
+  Input, parse, projects, grantRole, revokeRole, createDraft, readDraft, editDraft, reextractDraft,
   submitDraft, decideDraft, pending, factQuery, openOldDocs, myDrafts,
-  requestPrepayUndo, pendingPrepayUndo, decidePrepayUndo } from '@/lib/v2.mjs';
+  requestPrepayUndo, pendingPrepayUndo, decidePrepayUndo,
+} from '@/lib/v2.mjs';
+import {
+  adminCreateProject, adminCreateAccount, adminLinkAccount,
+  adminCreateUser, adminResetPassword, adminListUsers, listAuditLogs,
+} from '@/lib/v2-admin.mjs';
+import { abilityOf } from '@/lib/v2-policy.mjs';
 import { extractCandidate } from '@/lib/v2-extract.mjs';
 import { shadowCompare } from '@/lib/v2-shadow.mjs';
 import { queryText } from '@/lib/v2-query.mjs';
 import { v2Invoices, v2SaveInvoice } from '@/lib/v2-invoice.mjs';
 
-export const runtime='nodejs';
-export const dynamic='force-dynamic';
-const enabled=()=>process.env.JIZHANG_V2_ENABLED==='1';
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
+
 export async function GET(req) {
-  if (!enabled()) return json({error:'NOT_FOUND'},404);
-  const user=currentUser(req);
-  if (!user) return json({error:'UNAUTHORIZED'},401);
-  const d=db(), url=new URL(req.url);
+  const user = currentUser(req);
+  if (!user) return json({ error: 'UNAUTHORIZED' }, 401);
+  const d = db();
+  const url = new URL(req.url);
   try {
-    if (url.searchParams.get('resource')==='projects') return json({projects:projects(d,user)});
-    if (url.searchParams.get('resource')==='draft') return json(readDraft(d,user,{draftId:Number(url.searchParams.get('id'))}));
-    if (url.searchParams.get('resource')==='myDrafts') return json({drafts:myDrafts(d,user,Number(url.searchParams.get('projectId')))});
-    if (url.searchParams.get('resource')==='pending') return json({drafts:pending(d,user,{projectId:Number(url.searchParams.get('projectId'))})});
-    if (url.searchParams.get('resource')==='prepayUndoPending') return json({requests:pendingPrepayUndo(d,user,Number(url.searchParams.get('projectId')))});
-    if (url.searchParams.get('resource')==='invoices') return json(v2Invoices(d,user,Number(url.searchParams.get('projectId'))));
-    return json({error:'BAD_ACTION'},400);
-  } catch(e) { return fail(e,req,user,'v2:get'); }
+    const resource = url.searchParams.get('resource');
+    if (resource === 'projects') return json({ projects: projects(d, user) });
+    if (resource === 'draft') return json(readDraft(d, user, { draftId: Number(url.searchParams.get('id')) }));
+    if (resource === 'myDrafts') return json({ drafts: myDrafts(d, user, Number(url.searchParams.get('projectId'))) });
+    if (resource === 'pending') return json({ drafts: pending(d, user, { projectId: Number(url.searchParams.get('projectId')) }) });
+    if (resource === 'prepayUndoPending') return json({ requests: pendingPrepayUndo(d, user, Number(url.searchParams.get('projectId'))) });
+    if (resource === 'invoices') return json(v2Invoices(d, user, Number(url.searchParams.get('projectId'))));
+    if (resource === 'users') return json(adminListUsers(d, user));
+    if (resource === 'audit') {
+      return json(listAuditLogs(d, user, Number(url.searchParams.get('projectId')), {
+        selfApprovedOnly: url.searchParams.get('selfApprovedOnly') === '1',
+      }));
+    }
+    return json({ error: 'BAD_ACTION' }, 400);
+  } catch (e) {
+    return fail(e, req, user, 'v2:get');
+  }
 }
+
 export async function POST(req) {
-  if (!enabled()) return json({error:'NOT_FOUND'},404);
-  const user=currentUser(req);
-  if (!user) return json({error:'UNAUTHORIZED'},401);
-  const d=db(), b=await body(req);
+  const user = currentUser(req);
+  if (!user) return json({ error: 'UNAUTHORIZED' }, 401);
+  const d = db();
+  const b = await body(req);
   try {
-    switch(b.action) {
-      case 'grant': return json(grantRole(d,user,b.input));
-      case 'revoke': return json(revokeRole(d,user,b.input));
-      case 'create': return json(createDraft(d,user,b.input),201);
-      case 'edit': return json(editDraft(d,user,b.input));
-      case 'reextract': return json(reextractDraft(d,user,b.input));
-      case 'submit': return json(submitDraft(d,user,b.input));
-      case 'decide': return json(decideDraft(d,user,b.input));
-      case 'query': return json(factQuery(d,user,b.input));
-      case 'queryText': return json(queryText(d,user,b.input));
-      case 'openOldDocs': return json(openOldDocs(d,user,b.input));
-      case 'requestPrepayUndo': return json(requestPrepayUndo(d,user,b.input),201);
-      case 'decidePrepayUndo': return json(decidePrepayUndo(d,user,b.input));
-      case 'saveInvoice': return json(v2SaveInvoice(d,user,b.input));
+    switch (b.action) {
+      case 'createProject': return json(adminCreateProject(d, user, b.input), 201);
+      case 'createAccount': return json(adminCreateAccount(d, user, b.input), 201);
+      case 'linkAccount': return json(adminLinkAccount(d, user, b.input));
+      case 'createUser': return json(adminCreateUser(d, user, b.input), 201);
+      case 'resetPassword': return json(adminResetPassword(d, user, b.input));
+      case 'listUsers': return json(adminListUsers(d, user));
+      case 'grant': return json(grantRole(d, user, b.input));
+      case 'revoke': return json(revokeRole(d, user, b.input));
+      case 'create': return json(createDraft(d, user, b.input), 201);
+      case 'edit': return json(editDraft(d, user, b.input));
+      case 'reextract': return json(reextractDraft(d, user, b.input));
+      case 'submit': return json(submitDraft(d, user, b.input));
+      case 'decide': return json(decideDraft(d, user, b.input));
+      case 'query': return json(factQuery(d, user, b.input));
+      case 'queryText': return json(queryText(d, user, b.input));
+      case 'openOldDocs': return json(openOldDocs(d, user, b.input));
+      case 'requestPrepayUndo': return json(requestPrepayUndo(d, user, b.input), 201);
+      case 'decidePrepayUndo': return json(decidePrepayUndo(d, user, b.input));
+      case 'saveInvoice': return json(v2SaveInvoice(d, user, b.input));
       case 'extract': {
-        const input=parse(Input.extract,b.input);
-        if (!projects(d,user).some(p=>p.id===input.projectId&&['site','employee'].includes(p.role))) return json({error:'DENIED'},403);
-        return json(extractCandidate(input.text,input.projectId,input.today));
+        const input = parse(Input.extract, b.input);
+        const { ability } = abilityOf(d, user, input.projectId);
+        if (!ability.can('create', 'Draft')) return json({ error: 'DENIED' }, 403);
+        return json(extractCandidate(input.text, input.projectId, input.today));
       }
       case 'shadow': {
-        const input=parse(Input.extract,b.input);
-        if (!projects(d,user).some(p=>p.id===input.projectId&&['site','employee'].includes(p.role))) return json({error:'DENIED'},403);
-        return json(shadowCompare(d,input));
+        const input = parse(Input.extract, b.input);
+        const { ability } = abilityOf(d, user, input.projectId);
+        if (!ability.can('create', 'Draft')) return json({ error: 'DENIED' }, 403);
+        return json(shadowCompare(d, input));
       }
-      default: return json({error:'BAD_ACTION'},400);
+      default: return json({ error: 'BAD_ACTION' }, 400);
     }
-  } catch(e) { return fail(e,req,user,`v2:${b.action||'unknown'}`); }
+  } catch (e) {
+    return fail(e, req, user, `v2:${b.action || 'unknown'}`);
+  }
 }

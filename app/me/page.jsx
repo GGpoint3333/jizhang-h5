@@ -30,7 +30,7 @@ function Me() {
           <p className="hint">{ROLE_DESC[user.role] || ""}</p>
           {user.role === "admin" && (
             <div className="todo-item">
-              <a href="/admin" style={{ color: "var(--primary)", fontWeight: 600, fontSize: 18 }}>系统管理 →</a>
+              <a href="/v2" style={{ color: "var(--primary)", fontWeight: 600, fontSize: 18 }}>进入记账与管理工作台 →</a>
             </div>
           )}
           <button className="ghost" data-testid="logout" onClick={out}>退出登录</button>

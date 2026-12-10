@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 export async function GET(req) {
   try {
     const d = db();
-    return json({ initialized: hasAdmin(d), user: currentUser(req), v2Enabled: process.env.JIZHANG_V2_ENABLED === '1' });
+    return json({ initialized: hasAdmin(d), user: currentUser(req) });
   } catch (err) { return fail(err, req, null, "auth_status"); }
 }
 

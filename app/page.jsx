@@ -16,7 +16,7 @@ function Gate() {
     }
   }, [loaded, status]);
   useEffect(() => {
-    if (loaded && user) api('/api/auth').then(s=>{window.location.href=s.v2Enabled?'/v2':'/home'}).catch(setErr);
+    if (loaded && user) window.location.href = '/v2';
   }, [loaded, user]);
   if (!loaded || status === "loading" || status === null) return <div className="wrap"><p className="muted">加载中…</p></div>;
 
@@ -33,8 +33,7 @@ function Gate() {
     try {
       await api("/api/auth", { method: "POST", body: { action: needBootstrap ? "bootstrap" : "login", ...form } });
       await refresh();
-      const s = await api('/api/auth');
-      window.location.href = s.v2Enabled ? '/v2' : '/home';
+      window.location.href = '/v2';
     } catch (e2) { setErr(e2); } finally { setBusy(false); }
   }
 

@@ -28,7 +28,6 @@ const svc = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start',
   env: {
     ...process.env,
     JIZHANG_DB: dbFile,
-    JIZHANG_V2_ENABLED: '1',
     JIZHANG_V2_ATTACHMENT_DIR: attachDir,
   },
   stdio: 'ignore',
@@ -78,17 +77,16 @@ try {
   const bs = await post(admin, '/api/auth', { action: 'bootstrap', loginSubject: 'acc-admin', password: pw, displayName: '测试管理' });
   assert.ok(bs.ok, 'bootstrap failed');
 
-  const pA = (await post(admin, '/api/admin', { action: 'create_project', code: 'A', name: '合成项目A' })).body.projectId;
-  const pB = (await post(admin, '/api/admin', { action: 'create_project', code: 'B', name: '合成项目B' })).body.projectId;
-  const acc = (await post(admin, '/api/admin', { action: 'create_account', code: 'CASH', name: '合成现金', kind: 'company' })).body.accountId;
-  await post(admin, '/api/admin', { action: 'link_account', projectId: pA, accountId: acc });
-  await post(admin, '/api/admin', { action: 'link_account', projectId: pB, accountId: acc });
+  const pA = (await v2(admin, 'createProject', { code: 'A', name: '合成项目A' })).body.projectId;
+  const pB = (await v2(admin, 'createProject', { code: 'B', name: '合成项目B' })).body.projectId;
+  const acc = (await v2(admin, 'createAccount', { code: 'CASH', name: '合成现金', kind: 'company' })).body.accountId;
+  await v2(admin, 'linkAccount', { projectId: pA, accountId: acc });
+  await v2(admin, 'linkAccount', { projectId: pB, accountId: acc });
 
   const users = {};
   for (const [c, role] of [[site, 'site'], [emp, 'employee'], [fin, 'finance'], [manager, 'manager'], [owner, 'owner']]) {
     const name = `acc-${role}`;
-    const u = await post(admin, '/api/users', {
-      action: 'create_user',
+    const u = await v2(admin, 'createUser', {
       loginSubject: name,
       password: pw,
       displayName: name,

@@ -58,12 +58,18 @@ const RULES = [
 ];
 
 const M24_CLEAN_FILES = new Set([
+  'lib/audit.mjs',
+  'lib/ledger-writer.mjs',
+  'lib/v2-admin.mjs',
+  'lib/v2-policy.mjs',
+  'lib/v2-project.mjs',
   'scripts/acceptance.mjs',
-  'scripts/lib/invariants.mjs',
   'scripts/ci-gate.mjs',
+  'scripts/lib/invariants.mjs',
   'tests/invariants.test.mjs',
-  'tests/rg09-baseline.test.mjs',
+  'tests/m1-security-matrix.test.mjs',
   'tests/regression/m0-failing-assertions.test.mjs',
+  'tests/rg09-baseline.test.mjs',
 ]);
 
 const hits = [];
@@ -87,16 +93,22 @@ for (const file of files) {
 }
 
 const m24Hits = hits.filter((h) => h.inNewM24File);
+const m1GateHits = hits.filter((h) => h.rule === 'K07' || h.rule === 'K08');
 console.log(JSON.stringify({
-  mode: STRICT ? 'strict' : 'baseline',
+  mode: STRICT ? 'strict' : 'm1-enforced',
   totalHits: hits.length,
   m24NewFileHits: m24Hits.length,
+  m1SecurityGateHits: m1GateHits.length,
   byRule: RULES.map((r) => ({ rule: r.id, desc: r.desc, count: hits.filter((h) => h.rule === r.id).length })),
   hits,
 }, null, 2));
 
 if (m24Hits.length > 0) {
-  console.error(`CI gate failed: ${m24Hits.length} violations in M24 new files`);
+  console.error(`CI gate failed: ${m24Hits.length} violations in M24/M1 clean files`);
+  process.exit(1);
+}
+if (m1GateHits.length > 0) {
+  console.error(`CI M1 security gate failed: ${m1GateHits.length} K07/K08 violations`);
   process.exit(1);
 }
 if (STRICT && hits.length > 0) {

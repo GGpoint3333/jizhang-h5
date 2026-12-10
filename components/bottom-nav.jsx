@@ -25,9 +25,7 @@ export default function BottomNav() {
   }, [pathname, urlPid]);
   const q = pid ? `?project=${pid}` : "";
   const items = [
-    { href: "/home", label: "首页", ic: "🏠", match: ["/home", "/"] },
-    { href: `/ledger${q}`, label: "账本", ic: "📒", match: ["/ledger"] },
-    { href: `/projects${q}`, label: "项目", ic: "📁", match: ["/projects"] },
+    { href: `/v2${q}`, label: "工作台", ic: "🏠", match: ["/v2", "/"] },
     { href: "/me", label: "我的", ic: "👤", match: ["/me"] },
   ];
   return (

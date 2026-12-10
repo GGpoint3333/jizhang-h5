@@ -9,7 +9,6 @@ const quote=value=>{
   return '"'+text.replaceAll('"','""')+'"';
 };
 export async function GET(req) {
-  if(process.env.JIZHANG_V2_ENABLED!=='1')return json({error:'NOT_FOUND'},404);
   const user=currentUser(req);if(!user)return json({error:'UNAUTHORIZED'},401);
   try {
     const url=new URL(req.url),projectId=Number(url.searchParams.get('projectId'));
