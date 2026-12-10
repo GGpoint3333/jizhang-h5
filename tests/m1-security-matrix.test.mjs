@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { assertLedgerInvariants } from '../scripts/lib/invariants.mjs';
+import { assertLedgerInvariants, captureLedgerSnapshot, recordAcceptanceSqlDiff } from '../scripts/lib/invariants.mjs';
 
 const ROOT = process.cwd();
 const PORT = 3627;
@@ -371,11 +371,104 @@ test('§8.1/§8.2 M14/Q-D12/Q-D16/Q-D16b/Q-D28: manager strips money & keeps sup
   assert.equal((await clients.manager.v2('openOldDocs', { projectId: pA, payee: null, amountCent: null })).status, 403);
 
   // Live revocation (R32 / A06)
+  const dbBeforeA06 = new DatabaseSync(dbFile, { readOnly: true });
+  const snapBeforeA06 = captureLedgerSnapshot(dbBeforeA06);
+  dbBeforeA06.close();
+
   await clients.admin.v2('revoke', { userId: ids.employee, projectId: pA });
   assert.equal((await clients.employee.v2('query', { projectId: pA, metric: 'items', item: null })).status, 403);
   assert.equal((await clients.employee.v2('openOldDocs', { projectId: pA, payee: null, amountCent: null })).status, 403);
 
   const db = new DatabaseSync(dbFile, { readOnly: true });
   assertLedgerInvariants(db);
+  await recordAcceptanceSqlDiff('A06', snapBeforeA06, captureLedgerSnapshot(db));
   db.close();
+});
+
+test('Batch 5: ADV-3 queryText secret project isolation, NEW-7 404 enumeration + prepaySources DTO, NEW-8 audit completeness, NEW-10 create idempotency & attachment', async () => {
+  // NEW-8 create_user after_json must contain loginSubject
+  const dbAudCheck = new DatabaseSync(dbFile, { readOnly: true });
+  const cuRow = dbAudCheck.prepare("SELECT after_json FROM audit_log WHERE action='create_user' ORDER BY id DESC LIMIT 1").get();
+  assert.ok(cuRow && JSON.parse(cuRow.after_json).loginSubject);
+  dbAudCheck.close();
+
+  // ADV-3: pA-only user (employee revoked earlier; grant back on pA only, pB is ungranted) asks about pB by name -> missing, never projectSelectionRequired
+  await clients.admin.v2('grant', { userId: ids.employee, projectId: pA, role: 'employee' });
+  const pBName = '项目B';
+  const qtLeak = await clients.employee.v2('queryText', {
+    projectId: pA, conversationId: '11111111-1111-4111-8111-111111111111', text: `${pBName}电表多少钱`,
+  });
+  assert.equal(qtLeak.status, 200);
+  assert.equal(qtLeak.body.status, 'missing');
+  assert.equal(qtLeak.body.question, undefined);
+
+  // NEW-7: site2 on pA only (assuming pB has drafts from admin/owner) probes existing vs missing draft on pB -> identical 404 NOT_FOUND
+  const pBDraft = await clients.admin.v2('create', {
+    kind: 'purchase', sourceText: null,
+    candidate: {
+      projectId: pB, businessDate: '2026-12-10', item: '绝密B项物料', quantity: '1', unit: '个',
+      buyUnitCent: null, costCent: 1000, paidCent: null, supplier: null, recipient: null,
+      settlementReferenceCent: null, accountId: null, oldDebt: null, prepay: null,
+    },
+  });
+  assert.equal(pBDraft.status, 201);
+  // Revoke employee on pB (was never granted) and probe existing vs nonexistent draft
+  const probeExist = await clients.employee.req(`/api/v2?resource=draft&id=${pBDraft.body.draftId}`);
+  const probeMissing = await clients.employee.req('/api/v2?resource=draft&id=999999');
+  assert.equal(probeExist.status, 404);
+  assert.equal(probeMissing.status, 404);
+  assert.deepEqual(probeExist.body, probeMissing.body);
+
+  // NEW-7: prepaySources M14 DTO allowed for employee/site, 403 for manager
+  const ppRes = await clients.admin.v2('requestAndApprove', {
+    kind: 'prepay', projectId: pA, amountCent: 2000, accountId: acc, payDate: '2026-12-10',
+    counterparty: '预付DTO厂', reason: 'B5预付DTO', requestKey: 'b5-pp-dto-1',
+  });
+  assert.equal(ppRes.status, 200);
+  const psEmp = await clients.employee.req(`/api/v2?resource=prepaySources&projectId=${pA}`);
+  assert.equal(psEmp.status, 200);
+  assert.ok(psEmp.body.sources.some((s) => s.unappliedCent === 2000));
+  const psMgr = await clients.manager.req(`/api/v2?resource=prepaySources&projectId=${pA}`);
+  assert.equal(psMgr.status, 403);
+
+  // NEW-8: trigger 403 extract + 409 VERSION conflict in pA -> audit_log records project_id=pA, denied / conflict
+  const extDenied = await clients.finance.v2('extract', { text: '买电表1块65元', projectId: pA, today: '2026-12-10' });
+  assert.equal(extDenied.status, 403);
+  const subConflict = await clients.site.v2('submit', { draftId: siteDraftId, expectedRevision: 99, requestKey: 'b5-ver-conflict-1' });
+  assert.equal(subConflict.status, 409);
+
+  const audRes = await clients.owner.req(`/api/v2?resource=audit&projectId=${pA}`);
+  assert.equal(audRes.status, 200);
+  assert.ok(audRes.body.logs.some((l) => l.projectId === pA && l.outcome === 'denied' && l.action === 'v2:extract'));
+  assert.ok(audRes.body.logs.some((l) => l.projectId === pA && l.outcome === 'conflict' && l.objectKey === 'VERSION'));
+
+  // NEW-10: createDraft with same requestKey returns same draftId & replay:true
+  const idemPayload = {
+    kind: 'purchase', requestKey: 'b5-create-idem-1', sourceText: null,
+    candidate: {
+      projectId: pA, businessDate: '2026-12-10', item: '幂等草稿料', quantity: '1', unit: '个',
+      buyUnitCent: null, costCent: 1200, paidCent: null, supplier: null, recipient: null,
+      settlementReferenceCent: null, accountId: null, oldDebt: null, prepay: null,
+    },
+  };
+  const c1 = await clients.site.v2('create', idemPayload);
+  const c2 = await clients.site.v2('create', idemPayload);
+  assert.equal(c1.status, 201);
+  assert.equal(c2.status, 201);
+  assert.equal(c2.body.draftId, c1.body.draftId);
+  assert.equal(c2.body.replay, true);
+
+  // NEW-10: attachment upload/download on approved prepay adjustment business_doc (non-v2_draft)
+  const dbDoc = new DatabaseSync(dbFile, { readOnly: true });
+  const adjDocId = dbDoc.prepare('SELECT id FROM business_doc WHERE business_no=?').get(ppRes.body.businessNo).id;
+  dbDoc.close();
+  const attUp = await clients.admin.req('/api/v2/attachment', {
+    method: 'POST',
+    headers: { 'content-type': 'application/pdf', 'x-v2-doc-id': String(adjDocId) },
+    body: Buffer.from('%PDF-1.4\n%adjustment-receipt\n'),
+  });
+  assert.equal(attUp.status, 201);
+  const attList = await clients.manager.req(`/api/v2/attachment?docId=${adjDocId}`);
+  assert.equal(attList.status, 200);
+  assert.equal(attList.body.attachments.length, 1);
 });

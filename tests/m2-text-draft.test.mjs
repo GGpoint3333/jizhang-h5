@@ -12,7 +12,7 @@ import { decodeCnNumeralStrict, normalizeCnNumeral, normalizeMaterialText } from
 import { extractCandidate } from '../lib/v2-extract.mjs';
 import { parseUtterance } from '../lib/parse.mjs';
 import { units, lineCost } from '../lib/money.mjs';
-import { assertLedgerInvariants } from '../scripts/lib/invariants.mjs';
+import { assertLedgerInvariants, captureLedgerSnapshot, recordAcceptanceSqlDiff } from '../scripts/lib/invariants.mjs';
 
 const ROOT = process.cwd();
 const hasBuild = (() => {
@@ -40,7 +40,7 @@ test('M03: decodeCnNumeralStrict & normalizeCnNumeral 处理 两/两百/口语�
   assert.deepEqual(decodeCnNumeralStrict('不存在的词'), { ok: false, code: 'AMBIGUOUS' });
 });
 
-test('M03 / Q-D14: “一块钱/电表一块”标歧义或正确规整，“买电表一块65元另买胶带两卷10元”稳定成 2 项', () => {
+test('M03 / Q-D14: “一块钱/电表一块”标歧义或正确规整，“买电表一块65元另买胶带两卷10元”稳定成 2 项', async () => {
   const q1 = normalizeMaterialText('一块钱电表');
   assert.equal(q1.yiKuaiAmbiguous, true);
   assert.equal(q1.normalized, '一块钱电表');
@@ -52,10 +52,37 @@ test('M03 / Q-D14: “一块钱/电表一块”标歧义或正确规整，“买
   assert.equal(q3.yiKuaiAmbiguous, false);
   assert.equal(q3.normalized, '1块电表65元');
 
-  // 规格词屏蔽（不改 DN25 / C30 等规格里的数字或中文邻接）
-  const spec = normalizeMaterialText('买PPR管DN25两根30元');
-  assert.match(spec.normalized, /DN25/);
-  assert.match(spec.normalized, /2根/);
+  // T-FIX-1 & NEW-2: 直接断言 extractCandidate 对规格后缀的真实输出（禁止仅查正则掩盖粘连）
+  const specOut = extractCandidate('买PPR管DN25两根30元', 1, '2026-12-10');
+  assert.equal(specOut.candidate.item, 'PPR管');
+  assert.equal(specOut.candidate.spec, 'DN25');
+  assert.equal(specOut.candidate.quantity, '2');
+  assert.equal(specOut.candidate.unit, '根');
+  assert.equal(specOut.candidate.costCent, 3000);
+
+  const dn20 = extractCandidate('买水管DN20两根每根30元', 1, '2026-12-10');
+  assert.equal(dn20.candidate.item, '水管');
+  assert.equal(dn20.candidate.spec, 'DN20');
+  assert.equal(dn20.candidate.quantity, '2');
+  assert.equal(dn20.candidate.unit, '根');
+  assert.equal(dn20.candidate.buyUnitCent, 3000);
+  assert.equal(dn20.candidate.costCent, 6000);
+  assert.equal(dn20.question, null);
+
+  const dnMulti = extractCandidate('买水管DN20两根60元，水管DN50三根90元', 1, '2026-12-10');
+  assert.equal(dnMulti.candidate.items?.length, 2);
+  assert.equal(dnMulti.candidate.items[0].spec, 'DN20');
+  assert.equal(dnMulti.candidate.items[0].quantity, '2');
+  assert.equal(dnMulti.candidate.items[1].spec, 'DN50');
+  assert.equal(dnMulti.candidate.items[1].quantity, '3');
+  assert.equal(dnMulti.candidate.costCent, 15000);
+
+  // NEW-9: 单行单价与共N元冲突提示双金额
+  const conflictOut = extractCandidate('买电表2块每块30元共65元', 1, '2026-12-10');
+  assert.equal(conflictOut.candidate.costCent, null);
+  assert.equal(conflictOut.question?.field, 'costCent');
+  assert.match(conflictOut.question?.text, /65\.00/);
+  assert.match(conflictOut.question?.text, /60\.00/);
 
   const multi = extractCandidate('买电表一块65元另买胶带两卷10元', 1, '2026-12-10');
   assert.equal(multi.candidate.items?.length, 2);
@@ -65,6 +92,7 @@ test('M03 / Q-D14: “一块钱/电表一块”标歧义或正确规整，“买
   const ambigExtract = extractCandidate('一块钱的水表', 1, '2026-12-10');
   assert.equal(ambigExtract.candidate.costCent, null);
   assert.equal(ambigExtract.question?.field, 'items');
+  await recordAcceptanceSqlDiff('A02', { eventDelta: 0, costDelta: 0, cashDelta: 0, linkedDelta: 0 });
 });
 
 // ---------------- M02: 多行抽取 fast-check 属性测试 ----------------
@@ -344,6 +372,9 @@ test('A02 Browser E2E: 多行文字提取“买电表1块65元，另买胶带2�
 });
 
 test('A03 Browser E2E: 逐键 12.34 (第2项/旧欠/预付) 过账7734分 + reextract 原话修订 + 退回原因展示并保存新版本', async () => {
+  const dbBeforeA03 = new DatabaseSync(dbFile, { readOnly: true });
+  const snapBeforeA03 = captureLedgerSnapshot(dbBeforeA03);
+  dbBeforeA03.close();
   // 1) 逐键输入 12.34 + 过账 65.00 + 12.34 = 7734 分
   const sitePage = await siteCtx.newPage();
   await sitePage.goto(`${baseUrl}/v2`);
@@ -468,5 +499,6 @@ test('A03 Browser E2E: 逐键 12.34 (第2项/旧欠/预付) 过账7734分 + reex
   assert.equal(lines[0].spec, 'DDS238');
   assert.equal(lines.reduce((s, r) => s + r.line_cost_cent, 0), 7734);
   assertLedgerInvariants(db);
+  await recordAcceptanceSqlDiff('A03', snapBeforeA03, captureLedgerSnapshot(db));
   db.close();
 });

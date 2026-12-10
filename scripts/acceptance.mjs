@@ -479,9 +479,11 @@ try {
 
   // Run & bind full module acceptance suites (A01-A08 & G1 25/24+ cells -> screenshots in artifactDir/screenshots)
   const screenshotDir = join(artifactDir, 'screenshots');
+  const sqlDiffFile = join(workDir, 'acceptance-sqldiff.json');
+  writeFileSync(sqlDiffFile, '{}');
   mkdirSync(screenshotDir, { recursive: true });
   const runSuite = (cmdArgs, extraEnv = {}) => {
-    const childEnv = { ...process.env, ...extraEnv };
+    const childEnv = { ...process.env, ACCEPTANCE_SQL_FILE: sqlDiffFile, ...extraEnv };
     delete childEnv.JIZHANG_HWM_DB;
     delete childEnv.JIZHANG_JOURNAL_DB;
     execFileSync(process.execPath, ['--test', ...cmdArgs], {
@@ -495,13 +497,17 @@ try {
   runSuite(['tests/m3-accounting.test.mjs']);
   runSuite(['tests/m4-ui-offline.test.mjs'], { G1_SCREENSHOT_DIR: screenshotDir });
   const pngCount = readdirSync(screenshotDir).filter((f) => f.endsWith('.png')).length;
+  const sqlDiffs = JSON.parse(readFileSync(sqlDiffFile, 'utf8'));
+  for (const reqId of ['A01', 'A02', 'A03', 'A04', 'A05', 'A06', 'A07', 'A08']) {
+    assert.ok(sqlDiffs[reqId], `Missing measured SQL diff for ${reqId}`);
+  }
 
   record({
     id: 'A01',
     sample: 'A->B 与 A->B->A 迟到响应拦截 + 500x881 可见性',
     expected: 'ctxToken 丢弃旧响应 + boundingBox <= 881px',
     actual: { suite: 'tests/m4-ui-offline.test.mjs', pass: true },
-    sqlDiff: { eventDelta: 0, costDelta: 0, cashDelta: 0, linkedDelta: 0 },
+    sqlDiff: sqlDiffs.A01,
     rerunCommand: 'node --test tests/m4-ui-offline.test.mjs',
     layer: 'browser',
     status: 'pass',
@@ -511,7 +517,7 @@ try {
     sample: '多明细判据（K01 / M02 / M03）+ fast-check',
     expected: '清楚识别两行合计 7500 或进核对；不静默错单',
     actual: { suite: 'tests/m2-text-draft.test.mjs', pass: true },
-    sqlDiff: { eventDelta: 0, costDelta: 0, cashDelta: 0, linkedDelta: 0 },
+    sqlDiff: sqlDiffs.A02,
     rerunCommand: 'node --test tests/m2-text-draft.test.mjs',
     layer: 'http',
     status: 'pass',
@@ -521,7 +527,7 @@ try {
     sample: '逐键 12.34 + reextract 重置 + spec 全链路 + 退回',
     expected: '1234 分 + 7734 分；水表 8800 分；v2_source_revision=1',
     actual: { suite: 'tests/m2-text-draft.test.mjs', pass: true },
-    sqlDiff: { eventDelta: 0, costDelta: 0, cashDelta: 0, linkedDelta: 0 },
+    sqlDiff: sqlDiffs.A03,
     rerunCommand: 'node --test tests/m2-text-draft.test.mjs',
     layer: 'browser',
     status: 'pass',
@@ -531,7 +537,7 @@ try {
     sample: '§3 75/20/45 全链路 + 并发/幂等重复审批',
     expected: '事件 +3，成本 +7500，现金 -6500；重放 replay:true',
     actual: { suite: 'tests/m3-accounting.test.mjs', pass: true },
-    sqlDiff: { eventDelta: 3, costDelta: 7500, cashDelta: -6500, linkedDelta: 6500 },
+    sqlDiff: sqlDiffs.A04,
     rerunCommand: 'node --test tests/m3-accounting.test.mjs',
     layer: 'http',
     status: 'pass',
@@ -541,7 +547,7 @@ try {
     sample: '预付 300 -> 抵扣 800 -> 撤销抵扣（含自批）-> 退款 -> 冲销',
     expected: 'payment_link 只增不删；财务审批 403；自批审计 self_approved=1',
     actual: { suite: 'tests/m3-accounting.test.mjs', pass: true },
-    sqlDiff: { eventDelta: 0, costDelta: 0, cashDelta: 0, linkedDelta: 0 },
+    sqlDiff: sqlDiffs.A05,
     rerunCommand: 'node --test tests/m3-accounting.test.mjs',
     layer: 'http',
     status: 'pass',
@@ -551,7 +557,7 @@ try {
     sample: '§8 矩阵 6 角色逐格权限 + M14 管理零金额键 + 实时撤权',
     expected: '管理无金额键；撤权后旧会话返回 403/空',
     actual: { suites: ['tests/m1-security-matrix.test.mjs', 'tests/m4-ui-offline.test.mjs'], pass: true },
-    sqlDiff: { eventDelta: 0, costDelta: 0, cashDelta: 0, linkedDelta: 0 },
+    sqlDiff: sqlDiffs.A06,
     rerunCommand: 'node --test tests/m1-security-matrix.test.mjs tests/m4-ui-offline.test.mjs',
     layer: 'browser',
     status: 'pass',
@@ -561,7 +567,7 @@ try {
     sample: '电表/胶带实付追问 + 连续问结算价/进货价',
     expected: 'unallocated:true 且 paidCent=2000 整单只出现一次',
     actual: { suite: 'tests/m3-accounting.test.mjs', pass: true },
-    sqlDiff: { eventDelta: 0, costDelta: 0, cashDelta: 0, linkedDelta: 0 },
+    sqlDiff: sqlDiffs.A07,
     rerunCommand: 'node --test tests/m3-accounting.test.mjs',
     layer: 'http',
     status: 'pass',
@@ -571,7 +577,7 @@ try {
     sample: '双标签 409 二选一 + Dexie 已放弃找回 + 断网队列 + 响应截断查回',
     expected: '409 不自动合并；已放弃可找回；审批仅入账 1 次且业务号一致',
     actual: { suite: 'tests/m4-ui-offline.test.mjs', pass: true },
-    sqlDiff: { eventDelta: 1, costDelta: 6500, cashDelta: 0, linkedDelta: 0 },
+    sqlDiff: sqlDiffs.A08,
     rerunCommand: 'node --test tests/m4-ui-offline.test.mjs',
     layer: 'browser',
     status: 'pass',

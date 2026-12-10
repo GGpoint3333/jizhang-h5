@@ -100,6 +100,52 @@ export function assertLedgerInvariants(db) {
     assert.equal(lotSum, 0, `Reversal ${rev.rev_id} lot sum != 0`);
   }
 
+  // 6. 预付池守恒与付款链接往来方一致性（NEW-1）
+  const hasPrepayRefund = Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='v2_prepay_refund'").get());
+  const hasPrepayView = Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='view' AND name='v_prepay_paid'").get());
+  if (cols.includes('revoked_at') && hasPrepayView) {
+    const prepayPools = db.prepare(`
+      SELECT c.id AS cash_line_id, (-c.amount_cent) AS paid_cent
+      FROM posted_cash c
+      JOIN ledger_event e ON e.id = c.event_id
+      WHERE c.amount_cent < 0
+        AND NOT EXISTS(SELECT 1 FROM ledger_event r WHERE r.reverses = c.event_id AND r.state = 'posted')
+        AND (e.is_prepay = 1 OR EXISTS(SELECT 1 FROM payment_link rl WHERE rl.cash_line_id = c.id AND rl.revoked_at IS NOT NULL))
+    `).all();
+    for (const pool of prepayPools) {
+      const linked = db.prepare(`SELECT COALESCE(SUM(l.linked_cent),0) s FROM payment_link l WHERE l.cash_line_id=? AND ${activeLinkWhere}`).get(pool.cash_line_id).s;
+      const refunded = hasPrepayRefund ? db.prepare(`
+        SELECT COALESCE(SUM(pr.amount_cent),0) s FROM v2_prepay_refund pr
+        WHERE pr.source_cash_line_id=? AND NOT EXISTS(SELECT 1 FROM ledger_event r WHERE r.reverses = pr.refund_event_id AND r.state = 'posted')
+      `).get(pool.cash_line_id).s : 0;
+      const expectedUnapplied = pool.paid_cent - linked - refunded;
+      assert.ok(expectedUnapplied >= 0, `Prepay cash_line ${pool.cash_line_id} overapplied: paid=${pool.paid_cent}, linked=${linked}, refunded=${refunded}`);
+      const viewPool = db.prepare('SELECT unapplied_cent FROM v_prepay_paid WHERE cash_line_id=?').get(pool.cash_line_id);
+      assert.ok(viewPool, `Missing v_prepay_paid row for cash_line ${pool.cash_line_id}`);
+      assert.equal(viewPool.unapplied_cent, expectedUnapplied, `v_prepay_paid mismatch for cash_line ${pool.cash_line_id}`);
+    }
+
+    const activeLinkParties = db.prepare(`
+      SELECT l.id AS link_id,
+        COALESCE(NULLIF(TRIM(sd.counterparty),''), NULLIF(TRIM(se.payee),'')) AS src_party,
+        COALESCE(NULLIF(TRIM(td.counterparty),''), NULLIF(TRIM(te.payee),'')) AS dst_party
+      FROM payment_link l
+      JOIN cash_line sc ON sc.id = l.cash_line_id
+      JOIN ledger_event se ON se.id = sc.event_id
+      JOIN business_doc sd ON sd.id = se.doc_id
+      JOIN ledger_event te ON te.id = l.target_event_id
+      JOIN business_doc td ON td.id = te.doc_id
+      WHERE ${activeLinkWhere}
+    `).all();
+    for (const lp of activeLinkParties) {
+      const sp = (lp.src_party || '').trim();
+      const dp = (lp.dst_party || '').trim();
+      if (sp || dp) {
+        assert.equal(sp, dp, `payment_link ${lp.link_id} counterparty mismatch: src="${sp}" dst="${dp}"`);
+      }
+    }
+  }
+
   return {
     projectsChecked: projectCostSums.length,
     docsChecked: docPayables.length,
@@ -140,4 +186,17 @@ export function assertZeroLedgerDelta(before, after, label = 'non-posting action
   assert.equal(diff.cashDelta, 0, `${label}: cash changed by ${diff.cashDelta}`);
   assert.equal(diff.linkedDelta, 0, `${label}: active payment links changed by ${diff.linkedDelta}`);
   return diff;
+}
+
+export async function recordAcceptanceSqlDiff(id, beforeOrDiff, after = null) {
+  const file = process.env.ACCEPTANCE_SQL_FILE;
+  if (!file) return;
+  const { readFileSync, writeFileSync } = await import('node:fs');
+  const diff = after ? diffLedgerSnapshot(beforeOrDiff, after) : beforeOrDiff;
+  let data = {};
+  try {
+    data = JSON.parse(readFileSync(file, 'utf8'));
+  } catch {}
+  data[id] = diff;
+  writeFileSync(file, JSON.stringify(data, null, 2));
 }

@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
 import { chromium } from 'playwright';
 import bin from '@sparticuz/chromium';
-import { assertLedgerInvariants, captureLedgerSnapshot, diffLedgerSnapshot } from '../scripts/lib/invariants.mjs';
+import { assertLedgerInvariants, captureLedgerSnapshot, diffLedgerSnapshot, recordAcceptanceSqlDiff } from '../scripts/lib/invariants.mjs';
 
 const ROOT = process.cwd();
 const hasBuild = (() => {
@@ -200,7 +200,9 @@ test('A04 + A07: §3 75/20/45 算例全链路 + 幂等重放 + 分摊追问 unal
   assert.equal(dbCheck.prepare('SELECT payable_cent FROM v_payable WHERE target_event_id=?').get(dec1.receipts[0].eventId).payable_cent, 5500);
   assert.equal(dbCheck.prepare('SELECT payable_cent FROM v_payable WHERE target_event_id=?').get(oldTarget.id).payable_cent, 0);
   assertLedgerInvariants(dbCheck);
+  const a07Before = captureLedgerSnapshot(dbCheck);
   dbCheck.close();
+  await recordAcceptanceSqlDiff('A04', diff);
 
   // A07: Query paid for 电表 & 胶带 -> item-level paidCent:null + paymentAllocation:'unallocated', doc paidCent:2000 once
   for (const itemName of ['电表', '胶带']) {
@@ -213,10 +215,14 @@ test('A04 + A07: §3 75/20/45 算例全链路 + 幂等重放 + 分摊追问 unal
     assert.equal(matchDocs.length, 1);
     assert.equal(matchDocs[0].paidCent, 2000);
   }
+  const dbA07After = new DatabaseSync(dbFile, { readOnly: true });
+  await recordAcceptanceSqlDiff('A07', a07Before, captureLedgerSnapshot(dbA07After));
+  dbA07After.close();
 });
 
 test('A05 + RG07 + RG08 + M11/M12/M15: 预付300 -> 抵扣800(payable 500) -> 老板撤销抵扣(800,300) + 自批audit + 财务403 + 退款 + 红字冲销(payment_link只增不删)', async () => {
   const dbBefore = new DatabaseSync(dbFile, { readOnly: true });
+  const a05Before = captureLedgerSnapshot(dbBefore);
   const initLinks = dbBefore.prepare('SELECT count(*) c FROM payment_link').get().c;
   const initCash = dbBefore.prepare('SELECT count(*) c, COALESCE(SUM(amount_cent),0) s FROM cash_line').get();
   dbBefore.close();
@@ -303,13 +309,30 @@ test('A05 + RG07 + RG08 + M11/M12/M15: 预付300 -> 抵扣800(payable 500) -> �
   assert.throws(() => rwDb.prepare('DELETE FROM payment_link WHERE id=?').run(linkId));
   rwDb.close();
 
-  // 4) Refund 300 yuan -> separate income cash_line
-  const refRes = await v2(adminCtx, 'requestAndApprove', {
+  // 4) Refund 300 yuan -> separate income cash_line bound to prepayCashLineId (NEW-1)
+  const refBad = await v2(adminCtx, 'requestAndApprove', {
     kind: 'refund', projectId, amountCent: 30000, accountId, payDate: '2026-12-09',
+    counterparty: '预付厂甲', reason: '无源预付退款应拒', requestKey: 'a05-admin-refund-missing-src',
+  });
+  assert.equal(refBad.status, 400);
+
+  const refRes = await v2(adminCtx, 'requestAndApprove', {
+    kind: 'refund', projectId, sourceCashLineId: prepayCashLineId, amountCent: 30000, accountId, payDate: '2026-12-09',
     counterparty: '预付厂甲', reason: '预付原路退款', requestKey: 'a05-admin-refund',
   });
   assert.equal(refRes.status, 200);
   assert.ok(refRes.body.cashLineIds[0] > 0);
+
+  const dbAfterRef = new DatabaseSync(dbFile, { readOnly: true });
+  assert.equal(dbAfterRef.prepare('SELECT unapplied_cent FROM v_prepay_paid WHERE cash_line_id=?').get(prepayCashLineId).unapplied_cent, 0);
+  assertLedgerInvariants(dbAfterRef);
+  dbAfterRef.close();
+
+  const refOver = await v2(adminCtx, 'requestAndApprove', {
+    kind: 'refund', projectId, sourceCashLineId: prepayCashLineId, amountCent: 10000, accountId, payDate: '2026-12-09',
+    counterparty: '预付厂甲', reason: '超退应拒', requestKey: 'a05-admin-refund-over',
+  });
+  assert.equal(refOver.status, 409);
 
   // 5) Reversal (RG08 + Q-D18 + Q-D29): create & pay a purchase (cost 5000, paid 2000), then reverse the purchase!
   // Per Q-D29: payment_link is revoked cleanly, payment 2000 becomes available prepay, M15 item query excludes reversed cost!
@@ -351,6 +374,7 @@ test('A05 + RG07 + RG08 + M11/M12/M15: 预付300 -> 抵扣800(payable 500) -> �
   assert.equal(revEvent.kind, 'reverse');
   assert.equal(revEvent.state, 'posted');
   assertLedgerInvariants(dbEnd);
+  await recordAcceptanceSqlDiff('A05', a05Before, captureLedgerSnapshot(dbEnd));
   dbEnd.close();
 
   // Verify A05 Browser E2E UI: finance registers standalone payment via MoneyInput, owner approves in UI (500x881 viewport)

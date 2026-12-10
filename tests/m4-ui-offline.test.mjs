@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
 import { chromium } from 'playwright';
 import bin from '@sparticuz/chromium';
-import { assertLedgerInvariants } from '../scripts/lib/invariants.mjs';
+import { assertLedgerInvariants, captureLedgerSnapshot, recordAcceptanceSqlDiff } from '../scripts/lib/invariants.mjs';
 
 const ROOT = process.cwd();
 const SCREENSHOT_DIR = process.env.G1_SCREENSHOT_DIR || join(tmpdir(), 'jizhang-m4-screenshots');
@@ -210,6 +210,10 @@ test('M16 / Q-D13: 默认全项目累计标明期间、成本现金双指标、�
 });
 
 test('A01 Browser E2E: A->B 与 A->B->A 迟到响应拦截（3s delay）+ 500x881 首屏可见性 boundingBox', async () => {
+  const dbBeforeA01 = new DatabaseSync(dbFile, { readOnly: true });
+  const snapBeforeA01 = captureLedgerSnapshot(dbBeforeA01);
+  dbBeforeA01.close();
+
   const page = await siteCtx.newPage();
   let delayA = true;
   await page.route('**/api/v2', async (route) => {
@@ -254,9 +258,16 @@ test('A01 Browser E2E: A->B 与 A->B->A 迟到响应拦截（3s delay）+ 500x88
   }
 
   await page.close();
+  const dbAfterA01 = new DatabaseSync(dbFile, { readOnly: true });
+  await recordAcceptanceSqlDiff('A01', snapBeforeA01, captureLedgerSnapshot(dbAfterA01));
+  dbAfterA01.close();
 });
 
 test('A08 + M17 + M20 Browser E2E: 双标签 409 版本冲突二选一 + Dexie 已放弃找回 + 断网本地队列重放 + 审批截断查回同一业务号', async () => {
+  const dbBeforeA08 = new DatabaseSync(dbFile, { readOnly: true });
+  const snapBeforeA08 = captureLedgerSnapshot(dbBeforeA08);
+  dbBeforeA08.close();
+
   // 1) Two tabs open the same editing draft
   const draftRes = await v2(siteCtx, 'create', {
     kind: 'purchase',
@@ -374,13 +385,14 @@ test('A08 + M17 + M20 Browser E2E: 双标签 409 版本冲突二选一 + Dexie �
   const eventsAfter = dbAfter.prepare("SELECT count(*) c FROM ledger_event WHERE state='posted'").get().c;
   assert.equal(eventsAfter - eventsBefore, 1, 'Approval posted exactly once despite aborted response + retry');
   assertLedgerInvariants(dbAfter);
+  await recordAcceptanceSqlDiff('A08', snapBeforeA08, captureLedgerSnapshot(dbAfter));
   dbAfter.close();
 });
 
 test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图证据包', async () => {
   // ---- Screen 1: Entry / Project Selection ----
   const s1Page = await empCtx.newPage();
-  // Hold /api/v2?resource=projects briefly to capture Loading state (disabled buttons)
+  // Hold /api/v2?resource=projects briefly to capture Loading state (disabled buttons mounted in DOM)
   let releaseProjects;
   const projectsGate = new Promise((r) => { releaseProjects = r; });
   await s1Page.route('**/api/v2?resource=projects', async (route) => {
@@ -389,7 +401,9 @@ test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图�
   });
   await s1Page.goto(`${baseUrl}/v2`);
   await s1Page.getByRole('button', { name: '① 入口' }).click();
-  assert.equal(await s1Page.getByRole('button', { name: '从文字提取候选' }).isDisabled().catch(() => true), true);
+  const s1LoadingBtn = s1Page.getByRole('button', { name: '查询当前项目' });
+  await s1LoadingBtn.waitFor({ state: 'visible' });
+  assert.equal(await s1LoadingBtn.isDisabled(), true);
   await shot(s1Page, 'screen1-loading');
   releaseProjects();
   await s1Page.unroute('**/api/v2?resource=projects');
@@ -405,16 +419,18 @@ test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图�
   await shot(s1Page, 'screen1-empty');
   await s1Page.unroute('**/api/v2?resource=projects');
 
-  // Screen 1 Clarify: utterance names another project B while in A
-  await s1Page.reload();
-  await s1Page.getByRole('button', { name: '① 入口' }).click();
-  await s1Page.getByLabel('入口快捷提问').fill('B区工程项目花了多少钱');
-  await s1Page.getByRole('button', { name: '入口查询' }).click();
-  await s1Page.locator('[data-testid="v2-s1-clarify"]').waitFor();
-  await shot(s1Page, 'screen1-clarify');
+  // Screen 1 Clarify: authorized multi-project user names another project B while in A (ADV-3 keeps unauthorized projects hidden)
+  await s1Page.close();
+  const s1ClarifyPg = await siteCtx.newPage();
+  await s1ClarifyPg.goto(`${baseUrl}/v2`);
+  await s1ClarifyPg.getByRole('button', { name: '① 入口' }).click();
+  await s1ClarifyPg.getByLabel('入口快捷提问').fill('B区工程项目花了多少钱');
+  await s1ClarifyPg.getByRole('button', { name: '入口查询' }).click();
+  await s1ClarifyPg.locator('[data-testid="v2-s1-clarify"]').waitFor();
+  await shot(s1ClarifyPg, 'screen1-clarify');
+  await s1ClarifyPg.close();
 
   // Screen 1 Denied: live revoke mid-session (A06) -> refresh / query returns 403 revoked state
-  await s1Page.close();
   const revPg = await revocableCtx.newPage();
   await revPg.goto(`${baseUrl}/v2`);
   await revPg.getByRole('button', { name: '① 入口' }).click();
@@ -454,13 +470,13 @@ test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图�
   await shot(s2Pg, 'screen2-loading');
   await s2Pg.unroute('**/api/v2');
 
-  // Screen 2 Denied: finance sees denied notice / cannot draft
-  const finS2 = await finCtx.newPage();
-  await finS2.goto(`${baseUrl}/v2`);
-  await finS2.getByRole('button', { name: '② 草稿' }).click();
-  await finS2.locator('[data-testid="v2-draft-denied"]').waitFor();
-  await shot(finS2, 'screen2-denied');
-  await finS2.close();
+  // T-FIX-3 Screen 2 Denied: employee attempts to open non-owned draft (site's seededDraftId) -> real 403 DENIED
+  const empS2 = await empCtx.newPage();
+  await empS2.goto(`${baseUrl}/v2?draftId=${seededDraftId}`);
+  await empS2.getByRole('button', { name: '② 草稿' }).click();
+  await empS2.locator('[data-testid="v2-error"]').filter({ hasText: 'DENIED' }).waitFor();
+  await shot(empS2, 'screen2-denied');
+  await empS2.close();
 
   // Screen 2 Returned: create -> submit -> return with reason -> reopen on Screen 2
   const rD = await v2(siteCtx, 'create', {
@@ -489,15 +505,20 @@ test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图�
   await finS3.locator('[data-testid="v2-pending-empty"]').waitFor();
   await shot(finS3, 'screen3-empty');
 
-  // Finance adjustment denied badge (cannot approve adjustment)
+  // T-FIX-3 Finance adjustment denied state: register prepay, refresh async list, wait for item card + readonly banner in viewport
   await v2(finCtx, 'registerPayment', {
-    kind: 'prepay', projectId: pA, amountCent: 10000, accountId: acc, payDate: '2026-12-10', requestKey: 'g1-adj-deny-1',
+    kind: 'prepay', projectId: pA, amountCent: 10000, accountId: acc, payDate: '2026-12-10',
+    reason: 'G1财务只读限制展示', requestKey: 'g1-adj-deny-1',
   });
   await finS3.getByRole('button', { name: '刷新待办' }).click();
-  await finS3.locator('[data-testid="v2-adj-finance-readonly"]').waitFor();
+  const adjCard = finS3.locator('[data-testid="v2-adjustments"] article').filter({ hasText: 'G1财务只读限制展示' });
+  await adjCard.waitFor();
+  await finS3.locator('[data-testid="v2-adj-finance-readonly"]').scrollIntoViewIfNeeded();
+  await adjCard.scrollIntoViewIfNeeded();
   await shot(finS3, 'screen3-denied-adjustment');
+  await finS3.getByRole('button', { name: '③ 待办' }).scrollIntoViewIfNeeded();
 
-  // Pending card with oldDebt -> shows businessNo (never raw eventId), insufficient balance / clarify, required return reason, conflict 409
+  // Pending card with oldDebt -> shows businessNo (never raw eventId), real NEED_TARGET, real return-reason error, real 409 VERSION
   const oldCand = {
     projectId: pA, businessDate: '2026-12-10', item: '核销采购', quantity: '1', unit: '批',
     buyUnitCent: null, costCent: 3000, paidCent: null, supplier: '合成供应商C', recipient: null,
@@ -529,57 +550,62 @@ test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图�
   await finS3.locator('[data-testid="v2-error"]').waitFor();
   await shot(finS3, 'screen3-return-required');
 
-  // Clarify insufficient oldDebt balance (pay 5500 of old doc first -> remaining 0, then approve -> NEED_TARGET)
+  // T-FIX-1 Real backend 409 NEED_TARGET: owner pays remaining 5500 of seededDoc first -> approve fails NEED_TARGET
   await odCard.getByLabel('退回原因').fill('退回补正');
-  // Simulate NEED_TARGET response from server to verify Clarify UI
-  await finS3.route('**/api/v2', async (route) => {
-    const req = route.request();
-    if (req.method() === 'POST' && req.postDataJSON()?.action === 'decide') {
-      return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'NEED_TARGET', message: 'NEED_TARGET' }) });
-    }
-    return route.continue();
+  const clearOld = await v2(ownerCtx, 'requestAndApprove', {
+    kind: 'standalone', projectId: pA, targetEventId: seededEventId, amountCent: 5500, accountId: acc,
+    payDate: '2026-12-10', counterparty: '合成供应商C', reason: '提前清偿触发旧单余额不足', requestKey: 'g1-pay-seeded-full',
   });
+  assert.equal(clearOld.status, 200);
   await odCard.getByRole('button', { name: '审批过账' }).click();
-  await finS3.locator('[data-testid="v2-error"]').waitFor();
+  await finS3.locator('[data-testid="v2-error"]').filter({ hasText: 'NEED_TARGET' }).waitFor();
   await shot(finS3, 'screen3-clarify-old-target');
-  await finS3.unroute('**/api/v2');
 
-  // Version conflict (409 VERSION) when stale pending draft is approved concurrently
-  await finS3.route('**/api/v2', async (route) => {
-    const req = route.request();
-    if (req.method() === 'POST' && req.postDataJSON()?.action === 'decide') {
-      return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'VERSION', message: 'VERSION' }) });
-    }
-    return route.continue();
+  // T-FIX-1 Real backend 409 VERSION: owner returns draft concurrently (rev 2 -> rev 3) -> stale finance click hits real VERSION
+  const concRet = await v2(ownerCtx, 'decide', {
+    draftId: odCr.body.draftId, expectedRevision: odSb.body.revision, requestKey: 'g1-owner-ret-concurrent',
+    approved: false, note: '老板已退回推进版本',
   });
+  assert.equal(concRet.status, 200);
   await odCard.getByRole('button', { name: '审批过账' }).click();
-  await finS3.locator('[data-testid="v2-error"]').waitFor();
+  await finS3.locator('[data-testid="v2-error"]').filter({ hasText: 'VERSION' }).waitFor();
   await shot(finS3, 'screen3-conflict');
-  await finS3.unroute('**/api/v2');
   await finS3.close();
 
-  // ---- Screen 4: Receipts (loading & revoked denied states verified via Screen 4 view) ----
-  const s4Pg = await ownerCtx.newPage();
+  // ---- Screen 4: Receipts (loading & real backend revoked 403 DENIED) ----
+  const s4RevCtx = await browser.newContext({ viewport: { width: 500, height: 881 } });
+  const s4UserRes = await v2(adminCtx, 'createUser', {
+    loginSubject: 'm4-s4-rev', password: 'M4-Audit-Pass-123', displayName: 'M4回执撤权', role: 'owner',
+  });
+  assert.ok(s4UserRes.ok);
+  const s4RevUserId = s4UserRes.body.userId;
+  await v2(adminCtx, 'grant', { userId: s4RevUserId, projectId: pA, role: 'owner' });
+  assert.ok((await apiPost(s4RevCtx, '/api/auth', { action: 'login', loginSubject: 'm4-s4-rev', password: 'M4-Audit-Pass-123' })).ok);
+  const s4RealRec = await v2(s4RevCtx, 'requestAndApprove', {
+    kind: 'prepay', projectId: pA, amountCent: 1000, accountId: acc, payDate: '2026-12-10',
+    counterparty: '合成供应商C', reason: 'S4撤权实测回执', requestKey: 'g1-s4-rev-req-1',
+  });
+  assert.equal(s4RealRec.status, 200);
+
+  const s4Pg = await s4RevCtx.newPage();
   await s4Pg.goto(`${baseUrl}/v2`);
   await s4Pg.getByRole('button', { name: '④ 回执' }).click();
   await s4Pg.route('**/api/v2?resource=receipt*', async (route) => {
     await new Promise((r) => setTimeout(r, 600));
     await route.continue().catch(() => {});
   });
-  await s4Pg.getByLabel('按请求标识查回回执').fill('g1-missing-key-999');
+  await s4Pg.getByLabel('按请求标识查回回执').fill('g1-s4-rev-req-1');
   await s4Pg.getByRole('button', { name: '查回回执' }).click();
   await shot(s4Pg, 'screen4-loading');
   await s4Pg.unroute('**/api/v2?resource=receipt*');
 
-  // Denied receipt when access revoked
-  await s4Pg.route('**/api/v2?resource=receipt*', (route) =>
-    route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'DENIED', message: '已无权查看该项目回执' }) })
-  );
+  // Real backend revocation -> lookupReceipt returns real 403 DENIED
+  await v2(adminCtx, 'revoke', { userId: s4RevUserId, projectId: pA });
   await s4Pg.getByRole('button', { name: '查回回执' }).click();
-  await s4Pg.locator('[data-testid="v2-error"]').waitFor();
+  await s4Pg.locator('[data-testid="v2-error"]').filter({ hasText: /DENIED|无权/ }).waitFor();
   await shot(s4Pg, 'screen4-denied');
-  await s4Pg.unroute('**/api/v2?resource=receipt*');
   await s4Pg.close();
+  await s4RevCtx.close();
 
   // ---- Screen 5: Query Results & Manager Money-Stripped View ----
   // Manager view: NO money keys or "0 元" / "成本" money numbers anywhere!
