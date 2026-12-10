@@ -13,9 +13,12 @@ import {
   registerPayment, requestAdjustment, decideAdjustment, requestAndApprove,
 } from '../lib/v2.mjs';
 import {
-  adminCreateProject, adminCreateAccount, adminLinkAccount, adminCreateUser, adminResetPassword,
+  adminCreateProject, adminCreateAccount, adminLinkAccount,
+  applyCreateUserWithHash, applyResetPasswordWithHash,
 } from '../lib/v2-admin.mjs';
 import { v2SaveInvoice } from '../lib/v2-invoice.mjs';
+import { migrateEditableItems, rollbackEditableItems } from '../lib/v2-items-migration.mjs';
+import { audit } from '../lib/audit.mjs';
 import { assertLedgerInvariants } from './lib/invariants.mjs';
 
 function parseArgs(argv) {
@@ -77,22 +80,50 @@ function installBusinessNoReplay(db, logged) {
 }
 
 function resolveUser(db, actorId) {
+  if (Number(actorId) === 0) {
+    return { id: 0, role: 'admin', displayName: 'system', loginSubject: 'system' };
+  }
   const u = db.prepare('SELECT id, global_role AS role, display_name AS displayName, login_subject AS loginSubject FROM app_user WHERE id=?').get(Number(actorId));
   if (!u) throw new Error(`REPLAY_ACTOR_MISSING:${actorId}`);
   return u;
 }
 
-function dispatchReplay(db, entry) {
+function replayUploadAttachment(db, user, payload, logged) {
+  const id = logged?.id ?? null;
+  const existing = db.prepare('SELECT id FROM attachment WHERE object_key=?').get(payload.key);
+  if (existing) return { id: existing.id, docId: payload.docId, sha256: payload.digest, mediaType: payload.mediaType };
+  const info = id != null
+    ? db.prepare('INSERT OR IGNORE INTO attachment(id,doc_id,object_key,sha256,uploader,media_type) VALUES(?,?,?,?,?,?)')
+        .run(id, payload.docId, payload.key, payload.digest, user.id, payload.mediaType)
+    : db.prepare('INSERT OR IGNORE INTO attachment(doc_id,object_key,sha256,uploader,media_type) VALUES(?,?,?,?,?)')
+        .run(payload.docId, payload.key, payload.digest, user.id, payload.mediaType);
+  const insertedId = id ?? Number(info.lastInsertRowid);
+  audit(db, {
+    requestId: 'v2/attachment/' + insertedId,
+    actorId: user.id,
+    projectId: payload.projectId ?? null,
+    action: 'v2_attachment',
+    objectType: 'attachment',
+    objectKey: String(insertedId),
+    after: { docId: payload.docId, sha256: payload.digest },
+  });
+  return { id: insertedId, docId: payload.docId, sha256: payload.digest, mediaType: payload.mediaType };
+}
+
+function dispatchReplay(db, entry, logged) {
   const user = resolveUser(db, entry.actor_id);
   const payload = JSON.parse(entry.payload_json);
   switch (entry.action) {
     case 'createProject': return adminCreateProject(db, user, payload);
     case 'createAccount': return adminCreateAccount(db, user, payload);
     case 'linkAccount': return adminLinkAccount(db, user, payload);
-    case 'createUser': return adminCreateUser(db, user, payload);
-    case 'resetPassword': return adminResetPassword(db, user, payload);
+    case 'createUser': return applyCreateUserWithHash(db, user, payload);
+    case 'resetPassword': return applyResetPasswordWithHash(db, user, payload);
     case 'grant': return grantRole(db, user, payload);
     case 'revoke': return revokeRole(db, user, payload);
+    case 'migrateEditableItems': return migrateEditableItems(db, user);
+    case 'rollbackEditableItems': return rollbackEditableItems(db, user);
+    case 'uploadAttachment': return replayUploadAttachment(db, user, payload, logged);
     case 'create': return createDraft(db, user, payload);
     case 'edit': return editDraft(db, user, payload);
     case 'reextract': return reextractDraft(db, user, payload);
@@ -144,14 +175,19 @@ export function restoreSnapshot({ snapshotFile, dbFile }) {
       for (const entry of pendingEntries) {
         const logged = JSON.parse(entry.result_json || '{}');
         globalThis.__JIZHANG_REPLAY_SEQ = entry.seq;
+        globalThis.__JIZHANG_REPLAY_TARGET_REV = logged.revision ?? null;
+        globalThis.__JIZHANG_REPLAY_TARGET_REVS = logged.revisions ?? null;
         const cleanupTrigger = installBusinessNoReplay(db, logged);
         let actual;
         try {
-          actual = dispatchReplay(db, entry);
+          actual = dispatchReplay(db, entry, logged);
           cleanupTrigger();
         } catch (err) {
           try { db.exec('DROP TRIGGER IF EXISTS _v2_replay_bizno_trg; DROP TABLE IF EXISTS _v2_replay_bizno;'); } catch {}
           throw err;
+        } finally {
+          delete globalThis.__JIZHANG_REPLAY_TARGET_REV;
+          delete globalThis.__JIZHANG_REPLAY_TARGET_REVS;
         }
         if (logged.revision != null && actual.revision !== logged.revision) {
           throw new Error(`REPLAY_REVISION_MISMATCH at seq ${entry.seq}: expected ${logged.revision}, got ${actual.revision}`);
@@ -171,6 +207,8 @@ export function restoreSnapshot({ snapshotFile, dbFile }) {
     } finally {
       delete globalThis.__JIZHANG_REPLAY_ACTIVE;
       delete globalThis.__JIZHANG_REPLAY_SEQ;
+      delete globalThis.__JIZHANG_REPLAY_TARGET_REV;
+      delete globalThis.__JIZHANG_REPLAY_TARGET_REVS;
     }
 
     const { lifted } = applyHwmFloor(db);
