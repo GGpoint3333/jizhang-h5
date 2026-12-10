@@ -3,6 +3,8 @@ import {
   Input, parse, projects, grantRole, revokeRole, createDraft, readDraft, editDraft, reextractDraft,
   submitDraft, decideDraft, pending, factQuery, openOldDocs, myDrafts,
   requestPrepayUndo, pendingPrepayUndo, decidePrepayUndo,
+  registerPayment, requestAdjustment, decideAdjustment, requestAndApprove,
+  pendingAdjustments, prepaySources,
 } from '@/lib/v2.mjs';
 import {
   adminCreateProject, adminCreateAccount, adminLinkAccount,
@@ -29,6 +31,8 @@ export async function GET(req) {
     if (resource === 'myDrafts') return json({ drafts: myDrafts(d, user, Number(url.searchParams.get('projectId'))) });
     if (resource === 'pending') return json({ drafts: pending(d, user, { projectId: Number(url.searchParams.get('projectId')) }) });
     if (resource === 'prepayUndoPending') return json({ requests: pendingPrepayUndo(d, user, Number(url.searchParams.get('projectId'))) });
+    if (resource === 'adjustments') return json({ adjustments: pendingAdjustments(d, user, Number(url.searchParams.get('projectId'))) });
+    if (resource === 'prepaySources') return json(prepaySources(d, user, Number(url.searchParams.get('projectId'))));
     if (resource === 'invoices') return json(v2Invoices(d, user, Number(url.searchParams.get('projectId'))));
     if (resource === 'users') return json(adminListUsers(d, user));
     if (resource === 'audit') {
@@ -67,6 +71,10 @@ export async function POST(req) {
       case 'openOldDocs': return json(openOldDocs(d, user, b.input));
       case 'requestPrepayUndo': return json(requestPrepayUndo(d, user, b.input), 201);
       case 'decidePrepayUndo': return json(decidePrepayUndo(d, user, b.input));
+      case 'registerPayment': return json(registerPayment(d, user, b.input), 201);
+      case 'requestAdjustment': return json(requestAdjustment(d, user, b.input), 201);
+      case 'decideAdjustment': return json(decideAdjustment(d, user, b.input));
+      case 'requestAndApprove': return json(requestAndApprove(d, user, b.input));
       case 'saveInvoice': return json(v2SaveInvoice(d, user, b.input));
       case 'extract': {
         const input = parse(Input.extract, b.input);

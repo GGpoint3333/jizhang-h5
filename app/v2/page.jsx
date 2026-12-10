@@ -59,6 +59,8 @@ export default function V2Page() {
   const [facts, setFacts] = useState([]);
   const [documents, setDocuments] = useState([]);
   const [prepayUndoPending, setPrepayUndoPending] = useState([]);
+  const [adjustments, setAdjustments] = useState([]);
+  const [adjForm, setAdjForm] = useState({ kind: 'prepay', amountCent: null, accountId: 0, payDate: localToday(), counterparty: '', reason: '' });
   const [undoReason, setUndoReason] = useState('');
   const [queryInput, setQueryInput] = useState('');
   const [queryAnswers, setQueryAnswers] = useState([]);
@@ -216,6 +218,8 @@ export default function V2Page() {
     if (['finance', 'owner'].includes(pRole)) {
       const r = await api(`/api/v2?resource=pending&projectId=${pid}`);
       setPending(r.drafts || []);
+      const adj = await api(`/api/v2?resource=adjustments&projectId=${pid}`);
+      setAdjustments(adj.adjustments || []);
       if (pRole === 'owner') {
         const u = await api(`/api/v2?resource=prepayUndoPending&projectId=${pid}`);
         setPrepayUndoPending(u.requests || []);
@@ -459,6 +463,37 @@ export default function V2Page() {
     } catch {}
   };
 
+  const registerAdj = async () => {
+    if (!projectId || adjForm.amountCent == null || !adjForm.accountId || invalidMap.adjAmount) return;
+    try {
+      await call('registerPayment', {
+        kind: adjForm.kind,
+        projectId,
+        amountCent: adjForm.amountCent,
+        accountId: Number(adjForm.accountId),
+        payDate: adjForm.payDate,
+        counterparty: adjForm.counterparty.trim() || null,
+        reason: adjForm.reason.trim() || undefined,
+        requestKey: crypto.randomUUID(),
+      });
+      setAdjForm((f) => ({ ...f, amountCent: null, counterparty: '', reason: '' }));
+      setSyncKey((k) => k + 1);
+      await refresh();
+    } catch {}
+  };
+
+  const decideAdj = async (adj, approved) => {
+    try {
+      await call('decideAdjustment', {
+        adjustmentId: adj.adjustmentId,
+        approved,
+        note: approved ? null : '审批退回',
+        requestKey: `adj-decision-${adj.adjustmentId}-${approved}`,
+      });
+      await refresh();
+    } catch {}
+  };
+
   const ask = async () => {
     if (!queryInput.trim() || !projectId) return;
     conversationRef.current ??= crypto.randomUUID();
@@ -551,6 +586,7 @@ export default function V2Page() {
           setInvoices([]);
           setAttachments([]);
           setPending([]);
+          setAdjustments([]);
           setPrepayUndoPending([]);
           setOldDocs([]);
           setOpenDrafts([]);
@@ -908,6 +944,64 @@ export default function V2Page() {
         </section>
       )}
 
+      {['finance', 'owner'].includes(role) && (
+        <section data-testid="v2-adjustments">
+          <h2>预付 / 独立付款 / 退款与调整单</h2>
+          <div style={{ border: '1px solid #ccc', padding: 8, marginBottom: 8 }}>
+            <select
+              aria-label="登记类型"
+              style={control}
+              value={adjForm.kind}
+              onChange={(e) => setAdjForm((f) => ({ ...f, kind: e.target.value }))}
+            >
+              <option value="prepay">预付登记</option>
+              <option value="standalone">独立付款</option>
+              <option value="refund">退款登记</option>
+            </select>
+            <MoneyInput
+              ariaLabel="调整单金额"
+              placeholder="金额（元）"
+              style={control}
+              valueCent={adjForm.amountCent}
+              nullable={false}
+              allowZero={false}
+              syncKey={syncKey}
+              onCommitCent={(v) => setAdjForm((f) => ({ ...f, amountCent: v }))}
+              onValidityChange={(inv) => setFieldInvalid('adjAmount', inv)}
+            />
+            <select
+              aria-label="登记账户"
+              style={control}
+              value={adjForm.accountId || ''}
+              onChange={(e) => setAdjForm((f) => ({ ...f, accountId: Number(e.target.value) || 0 }))}
+            >
+              <option value="">选择收付款账户</option>
+              {project?.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+            </select>
+            <input aria-label="收付款日期" type="date" style={control} value={adjForm.payDate} onChange={(e) => setAdjForm((f) => ({ ...f, payDate: e.target.value }))} />
+            <input aria-label="往来方" placeholder="供应商/往来方（选填）" style={control} value={adjForm.counterparty} onChange={(e) => setAdjForm((f) => ({ ...f, counterparty: e.target.value }))} />
+            <input aria-label="登记说明" placeholder="事由/说明" style={control} value={adjForm.reason} onChange={(e) => setAdjForm((f) => ({ ...f, reason: e.target.value }))} />
+            <button type="button" onClick={registerAdj} disabled={busy || adjForm.amountCent == null || !adjForm.accountId || !!invalidMap.adjAmount} style={control}>
+              提交登记（待老板审批）
+            </button>
+          </div>
+          {adjustments.map((a) => (
+            <article key={a.adjustmentId} style={{ border: '1px solid #eee', padding: 8, marginBottom: 6 }}>
+              <b>#{a.adjustmentId} · {a.kind} · {a.status}</b>
+              {a.amountCent != null && <span> · {yuan(a.amountCent)} 元</span>}
+              {a.targetBusinessNo && <span> · 原单 {a.targetBusinessNo}</span>}
+              <p>原因：{a.reason}{a.selfApproved ? '（自批）' : ''}</p>
+              {a.status === 'pending' && role === 'owner' && (
+                <>
+                  <button type="button" onClick={() => decideAdj(a, true)} disabled={busy}>批准调整</button>{' '}
+                  <button type="button" onClick={() => decideAdj(a, false)} disabled={busy}>拒绝调整</button>
+                </>
+              )}
+            </article>
+          ))}
+        </section>
+      )}
+
       {projectId > 0 && (
         <section data-testid="v2-query">
           <h2>正式业务查回</h2>
@@ -935,7 +1029,11 @@ export default function V2Page() {
                       {r.paymentAllocation === 'unallocated' && <span> · 行实付未分摊</span>}
                     </p>
                   ))}
-                  {result.documents?.filter((d) => d.paidCent != null).map((d) => <p key={d.draftId}>整单 {d.businessNo} 本单实付 {yuan(d.paidCent)} 元</p>)}
+                  {result.documents?.filter((d) => 'paidCent' in d).map((d) => (
+                    <p key={d.draftId}>
+                      整单 {d.businessNo} 本单实付 {d.paidCent === null ? '未知' : `${yuan(d.paidCent)} 元`}
+                    </p>
+                  ))}
                   {result.note && <p>{result.note}</p>}
                 </>
               )}
@@ -948,7 +1046,12 @@ export default function V2Page() {
               {f.paymentAllocation === 'unallocated' && <span> · 行实付未分摊</span>}
             </article>
           ))}
-          {documents.filter((d) => d.paidCent != null).map((d) => <p key={d.draftId}>整单 {d.businessNo} · 本单实付 {yuan(d.paidCent)} 元（未按行分摊）</p>)}
+          {documents.filter((d) => 'paidCent' in d).map((d) => (
+            <p key={d.draftId}>
+              整单 {d.businessNo} · 本单实付 {d.paidCent === null ? '未知' : `${yuan(d.paidCent)} 元`}
+              {d.paidCent > 0 ? '（未按行分摊）' : ''}
+            </p>
+          ))}
           {['finance', 'owner'].includes(role) && documents.some((d) => d.prepayLinkId) && (
             <div>
               <label>
