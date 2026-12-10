@@ -340,15 +340,27 @@ try {
   {
     const rawTwo = nzh.cn.decodeS('两');
     const rawTwoHundred = nzh.cn.decodeS('两百');
+    let m03ModulePresent = false;
+    let two = null;
+    let twoHundred = null;
+    try {
+      const mod = await import('../lib/v2-numeral.mjs');
+      m03ModulePresent = typeof mod.normalizeCnNumeral === 'function';
+      if (m03ModulePresent) {
+        two = mod.normalizeCnNumeral('两');
+        twoHundred = mod.normalizeCnNumeral('两百');
+      }
+    } catch {}
+    const ok = rawTwo === 0 && rawTwoHundred === 0 && m03ModulePresent && two === 2 && twoHundred === 200;
     record({
       id: 'RG11',
       sample: 'nzh.cn.decodeS("两") / M03 数词规范化',
       expected: 'M03 normalizer decodes 两->2, 两百->200 (never silent 0)',
-      actual: { nzhRawTwo: rawTwo, nzhRawTwoHundred: rawTwoHundred, m03ModulePresent: false },
+      actual: { nzhRawTwo: rawTwo, nzhRawTwoHundred: rawTwoHundred, m03ModulePresent, two, twoHundred },
       sqlDiff: { eventDelta: 0, costDelta: 0, cashDelta: 0, linkedDelta: 0 },
       rerunCommand: 'node --test tests/regression/m0-failing-assertions.test.mjs',
       layer: 'component',
-      status: 'fail',
+      status: ok ? 'pass' : 'fail',
     });
   }
 

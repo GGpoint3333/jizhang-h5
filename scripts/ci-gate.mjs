@@ -58,9 +58,13 @@ const RULES = [
 ];
 
 const M24_CLEAN_FILES = new Set([
+  'app/v2/page.jsx',
+  'components/MoneyInput.jsx',
   'lib/audit.mjs',
   'lib/ledger-writer.mjs',
   'lib/v2-admin.mjs',
+  'lib/v2-extract.mjs',
+  'lib/v2-numeral.mjs',
   'lib/v2-policy.mjs',
   'lib/v2-project.mjs',
   'scripts/acceptance.mjs',
@@ -68,6 +72,7 @@ const M24_CLEAN_FILES = new Set([
   'scripts/lib/invariants.mjs',
   'tests/invariants.test.mjs',
   'tests/m1-security-matrix.test.mjs',
+  'tests/m2-text-draft.test.mjs',
   'tests/regression/m0-failing-assertions.test.mjs',
   'tests/rg09-baseline.test.mjs',
 ]);

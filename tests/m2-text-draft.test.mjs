@@ -1,0 +1,472 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { after, before, test } from 'node:test';
+import fc from 'fast-check';
+import { chromium } from 'playwright';
+import bin from '@sparticuz/chromium';
+import { decodeCnNumeralStrict, normalizeCnNumeral, normalizeMaterialText } from '../lib/v2-numeral.mjs';
+import { extractCandidate } from '../lib/v2-extract.mjs';
+import { parseUtterance } from '../lib/parse.mjs';
+import { units, lineCost } from '../lib/money.mjs';
+import { assertLedgerInvariants } from '../scripts/lib/invariants.mjs';
+
+const ROOT = process.cwd();
+const hasBuild = (() => {
+  try {
+    execFileSync('test', ['-f', '.next/BUILD_ID'], { cwd: ROOT });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
+// ---------------- M03: 中文数词严格规范化与“一块”消歧 ----------------
+
+test('M03: decodeCnNumeralStrict & normalizeCnNumeral 处理 两/两百/口语省尾/AMBIGUOUS', () => {
+  assert.equal(normalizeCnNumeral('两'), 2);
+  assert.equal(normalizeCnNumeral('俩'), 2);
+  assert.equal(normalizeCnNumeral('两百'), 200);
+  assert.equal(normalizeCnNumeral('两千五'), 2500);
+  assert.equal(normalizeCnNumeral('一百二'), 120);
+  assert.equal(normalizeCnNumeral('两百五'), 250);
+  assert.equal(normalizeCnNumeral('零'), 0);
+  assert.deepEqual(decodeCnNumeralStrict('三'), { ok: true, value: 3 });
+  assert.deepEqual(decodeCnNumeralStrict('十二'), { ok: true, value: 12 });
+  assert.throws(() => normalizeCnNumeral('非数词'), (e) => e.code === 'AMBIGUOUS');
+  assert.deepEqual(decodeCnNumeralStrict('不存在的词'), { ok: false, code: 'AMBIGUOUS' });
+});
+
+test('M03 / Q-D14: “一块钱/电表一块”标歧义或正确规整，“买电表一块65元另买胶带两卷10元”稳定成 2 项', () => {
+  const q1 = normalizeMaterialText('一块钱电表');
+  assert.equal(q1.yiKuaiAmbiguous, true);
+  assert.equal(q1.normalized, '一块钱电表');
+
+  const q2 = normalizeMaterialText('电表一块');
+  assert.equal(q2.yiKuaiAmbiguous, true);
+
+  const q3 = normalizeMaterialText('一块电表65元');
+  assert.equal(q3.yiKuaiAmbiguous, false);
+  assert.equal(q3.normalized, '1块电表65元');
+
+  // 规格词屏蔽（不改 DN25 / C30 等规格里的数字或中文邻接）
+  const spec = normalizeMaterialText('买PPR管DN25两根30元');
+  assert.match(spec.normalized, /DN25/);
+  assert.match(spec.normalized, /2根/);
+
+  const multi = extractCandidate('买电表一块65元另买胶带两卷10元', 1, '2026-12-10');
+  assert.equal(multi.candidate.items?.length, 2);
+  assert.equal(multi.candidate.costCent, 7500);
+  assert.notEqual(multi.candidate.item, '元另胶带');
+
+  const ambigExtract = extractCandidate('一块钱的水表', 1, '2026-12-10');
+  assert.equal(ambigExtract.candidate.costCent, null);
+  assert.equal(ambigExtract.question?.field, 'items');
+});
+
+// ---------------- M02: 多行抽取 fast-check 属性测试 ----------------
+
+test('M02 fast-check: 1-5 行随机材料与连接词，不漏行且金额正确或退回明细复核', () => {
+  const itemNames = ['电表', '胶带', '水表', '截止阀', '镀锌管', '配电箱', '电缆'];
+  const unitNames = ['块', '卷', '个', '米', '根', '套'];
+  const connectors = ['', '，', '、', '另买', '还有', '再买', '和'];
+
+  const lineArb = fc.record({
+    item: fc.constantFrom(...itemNames),
+    qty: fc.integer({ min: 1, max: 20 }),
+    unit: fc.constantFrom(...unitNames),
+    yuan: fc.integer({ min: 5, max: 300 }),
+  });
+
+  fc.assert(
+    fc.property(
+      fc.uniqueArray(lineArb, { selector: (x) => x.item, minLength: 1, maxLength: 5 }),
+      fc.array(fc.constantFrom(...connectors), { minLength: 4, maxLength: 4 }),
+      (lines, conns) => {
+        const text = '买' + lines
+          .map((l, idx) => `${idx > 0 ? conns[idx - 1] : ''}${l.item}${l.qty}${l.unit}${l.yuan}元`)
+          .join('');
+        const out = extractCandidate(text, 1, '2026-12-10');
+        const expectedCent = lines.reduce((acc, l) => acc + l.yuan * 100, 0);
+        const extractedLines = out.candidate.items ?? (out.candidate.item ? [out.candidate] : []);
+
+        const exactPass = extractedLines.length === lines.length && out.candidate.costCent === expectedCent;
+        const safeReview = out.candidate.costCent === null && out.question?.field === 'items';
+        assert.ok(exactPass || safeReview, `Unexpected output for "${text}": ${JSON.stringify(out)}`);
+      }
+    ),
+    { numRuns: 50 }
+  );
+});
+
+test('M02: Q-D09 精确分冲突、Q-D10 整单结算参考、Q-D11 0 元阻断、K01 未归属残留与“共/合计”行总价', () => {
+  // Q-D09 exact cent conflict (no 1-yuan tolerance): 0.29 * 50 = 15 cent; 16 cent must conflict
+  assert.equal(lineCost(units('0.29'), 50), 15);
+  const okParse = parseUtterance('采购按0.29平方米，每平方米0.50元，采购合计0.15元', '2026-12-10');
+  assert.equal(okParse.costConflict, undefined);
+  const badParse = parseUtterance('采购按0.29平方米，每平方米0.50元，采购合计0.16元', '2026-12-10');
+  assert.ok(badParse.costConflict, '0.15 vs 0.16 (1 cent diff) must report costConflict');
+
+  // M02 ④: “共/合计”行总价
+  const totalOut = extractCandidate('买水表2块共80元', 1, '2026-12-10');
+  assert.equal(totalOut.candidate.costCent, 8000);
+  const perUnitOut = extractCandidate('买水表2块每块40元', 1, '2026-12-10');
+  assert.equal(perUnitOut.candidate.buyUnitCent, 4000);
+  assert.equal(perUnitOut.candidate.costCent, 8000);
+
+  // Q-D10: 句首整单结算词不污染行成本
+  const lump = extractCandidate('整单一口价结算100元：买电表1块65元，另买胶带2卷10元', 1, '2026-12-10');
+  assert.equal(lump.candidate.items?.length, 2);
+  assert.equal(lump.candidate.costCent, 7500);
+  assert.equal(lump.candidate.settlementReferenceCent, 10000);
+
+  // Q-D11: 0 元材料不默认 0 过账，置 null 并触发复核
+  const zeroCost = extractCandidate('买电表1块0元', 1, '2026-12-10');
+  assert.equal(zeroCost.candidate.costCent, null);
+  assert.equal(zeroCost.question?.field, 'items');
+
+  // K01: 未归属残留碎片 -> costCent: null + question.field: 'items'
+  const frag = extractCandidate('买电表1块65元另有未归属88元', 1, '2026-12-10');
+  assert.equal(frag.candidate.costCent, null);
+  assert.equal(frag.question?.field, 'items');
+});
+
+// ---------------- HTTP + SQLite + Playwright A02/A03 端到端测试 ----------------
+
+let server;
+let browser;
+let workDir;
+let dbFile;
+let attachDir;
+const port = 3622;
+const baseUrl = `http://127.0.0.1:${port}`;
+
+let adminCtx;
+let siteCtx;
+let finCtx;
+let ownerCtx;
+let projectId;
+let accountId;
+
+const apiPost = async (ctx, path, data) => {
+  const r = await ctx.request.post(`${baseUrl}${path}`, { data });
+  const body = await r.json().catch(() => ({}));
+  return { status: r.status(), ok: r.ok(), body };
+};
+const v2 = (ctx, action, input) => apiPost(ctx, '/api/v2', { action, input });
+
+before(async () => {
+  if (!hasBuild) {
+    execFileSync('npm', ['run', 'build'], { cwd: ROOT, stdio: 'inherit' });
+  }
+  workDir = mkdtempSync(join(tmpdir(), 'jizhang-m2-'));
+  dbFile = join(workDir, 'local.db');
+  attachDir = join(workDir, 'attachment');
+
+  server = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '-H', '127.0.0.1', '-p', String(port)], {
+    cwd: ROOT,
+    env: { ...process.env, JIZHANG_DB: dbFile, JIZHANG_V2_ATTACHMENT_DIR: attachDir },
+    stdio: 'ignore',
+  });
+
+  let ready = false;
+  for (let i = 0; i < 80; i++) {
+    try {
+      const r = await fetch(`${baseUrl}/api/auth`);
+      if (r.ok) { ready = true; break; }
+    } catch {}
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  assert.ok(ready, 'Next.js server failed to start');
+
+  browser = await chromium.launch({
+    executablePath: await bin.executablePath(),
+    args: bin.args,
+  });
+
+  const newCtx = () => browser.newContext({ viewport: { width: 500, height: 881 } });
+  adminCtx = await newCtx();
+  siteCtx = await newCtx();
+  finCtx = await newCtx();
+  ownerCtx = await newCtx();
+
+  const pw = 'M2-Audit-Pass-123';
+  assert.ok((await apiPost(adminCtx, '/api/auth', { action: 'bootstrap', loginSubject: 'm2-admin', password: pw, displayName: 'M2管理' })).ok);
+  projectId = (await v2(adminCtx, 'createProject', { code: 'M2P', name: 'M2测试项目' })).body.projectId;
+  accountId = (await v2(adminCtx, 'createAccount', { code: 'M2CASH', name: 'M2现金户', kind: 'company' })).body.accountId;
+  await v2(adminCtx, 'linkAccount', { projectId, accountId });
+
+  for (const [ctx, subj, role, userRole] of [
+    [siteCtx, 'm2-site', 'site', 'material'],
+    [finCtx, 'm2-fin', 'finance', 'finance'],
+    [ownerCtx, 'm2-owner', 'owner', 'owner'],
+  ]) {
+    const u = await v2(adminCtx, 'createUser', { loginSubject: subj, password: pw, displayName: subj, role: userRole });
+    assert.ok(u.ok);
+    await v2(adminCtx, 'grant', { userId: u.body.userId, projectId, role });
+    assert.ok((await apiPost(ctx, '/api/auth', { action: 'login', loginSubject: subj, password: pw })).ok);
+  }
+});
+
+after(async () => {
+  await browser?.close();
+  if (server) {
+    server.kill();
+    await new Promise((r) => server.once('exit', r));
+  }
+  if (workDir) rmSync(workDir, { recursive: true, force: true });
+});
+
+test('M06 HTTP: spec 落库 item_line.spec、退回原因落库与再编辑、reextract 记录修订历史、版本单调与 409', async () => {
+  const cand = {
+    projectId, businessDate: '2026-12-10',
+    item: '镀锌钢管', spec: 'DN25*3m', quantity: '2', unit: '根',
+    buyUnitCent: 3000, costCent: 6000, paidCent: null,
+    supplier: '华东管材', recipient: null, settlementReferenceCent: null,
+    accountId: null, oldDebt: null, prepay: null,
+  };
+  const cr = await v2(siteCtx, 'create', { kind: 'purchase', candidate: cand, sourceText: '买镀锌钢管两根每根30元' });
+  assert.equal(cr.status, 201);
+  assert.equal(cr.body.candidate.spec, 'DN25*3m');
+
+  // Stale revision returns 409 VERSION
+  const stale = await v2(siteCtx, 'edit', {
+    draftId: cr.body.draftId,
+    expectedRevision: cr.body.revision + 99,
+    candidate: { ...cand, spec: 'DN32' },
+  });
+  assert.equal(stale.status, 409);
+
+  // Reextract records v2_source_revision & increments revision monotonically
+  const re = await v2(siteCtx, 'reextract', {
+    draftId: cr.body.draftId,
+    expectedRevision: cr.body.revision,
+    sourceText: '买镀锌钢管两根共60元',
+    candidate: cand,
+  });
+  assert.equal(re.status, 200);
+  assert.equal(re.body.revision, cr.body.revision + 1);
+  assert.equal(re.body.sourceRevisionCount, 1);
+
+  const sub = await v2(siteCtx, 'submit', { draftId: cr.body.draftId, expectedRevision: re.body.revision, requestKey: 'm06-sub-1' });
+  assert.equal(sub.status, 200);
+
+  // Return with reason
+  const ret = await v2(finCtx, 'decide', {
+    draftId: cr.body.draftId, expectedRevision: sub.body.revision,
+    requestKey: 'm06-ret-1', approved: false, note: '请补充管道壁厚规格',
+  });
+  assert.equal(ret.status, 200);
+  assert.equal(ret.body.returnReason, '请补充管道壁厚规格');
+
+  // Returned draft can be edited cleanly (status returned -> editing) and keeps return_reason in DB
+  const ed = await v2(siteCtx, 'edit', {
+    draftId: cr.body.draftId,
+    expectedRevision: ret.body.revision,
+    candidate: { ...cand, spec: 'DN25*3.2mm' },
+  });
+  assert.equal(ed.status, 200);
+  assert.equal(ed.body.returnReason, '请补充管道壁厚规格');
+
+  const sub2 = await v2(siteCtx, 'submit', { draftId: cr.body.draftId, expectedRevision: ed.body.revision, requestKey: 'm06-sub-2' });
+  assert.equal(sub2.status, 200);
+  const app = await v2(finCtx, 'decide', {
+    draftId: cr.body.draftId, expectedRevision: sub2.body.revision,
+    requestKey: 'm06-app-2', approved: true, note: null,
+  });
+  assert.equal(app.status, 200);
+
+  const db = new DatabaseSync(dbFile, { readOnly: true });
+  const row = db.prepare('SELECT spec FROM item_line WHERE event_id=?').get(app.body.receipts[0].eventId);
+  const revRow = db.prepare('SELECT source_revision_count, return_reason FROM v2_draft WHERE id=?').get(cr.body.draftId);
+  const hist = db.prepare('SELECT count(*) c FROM v2_source_revision WHERE draft_id=?').get(cr.body.draftId);
+  assert.equal(row.spec, 'DN25*3.2mm');
+  assert.equal(revRow.source_revision_count, 1);
+  assert.equal(revRow.return_reason, '请补充管道壁厚规格');
+  assert.equal(hist.c, 1);
+
+  // Trigger guard: SQLite rejects decreasing revision directly
+  db.close();
+  const rwDb = new DatabaseSync(dbFile);
+  assert.throws(() => rwDb.prepare('UPDATE v2_draft SET revision=0 WHERE id=?').run(cr.body.draftId));
+  assertLedgerInvariants(rwDb);
+  rwDb.close();
+});
+
+test('A02 Browser E2E: 多行文字提取“买电表1块65元，另买胶带2卷10元” -> 提审 -> 审批过账 SQL sum=7500', async () => {
+  const sitePage = await siteCtx.newPage();
+  await sitePage.goto(`${baseUrl}/v2`);
+  await sitePage.getByLabel('原话证据').fill('买电表1块65元，另买胶带2卷10元');
+  await sitePage.getByRole('button', { name: '从文字提取候选' }).click();
+
+  await sitePage.locator('[data-testid="v2-items"]').waitFor();
+  assert.equal(await sitePage.locator('[data-testid="v2-item-line"]').count(), 2);
+  assert.equal(await sitePage.getByLabel('第 1 项品名').inputValue(), '电表');
+  assert.equal(await sitePage.getByLabel('第 1 项成本').inputValue(), '65.00');
+  assert.equal(await sitePage.getByLabel('第 2 项品名').inputValue(), '胶带');
+  assert.equal(await sitePage.getByLabel('第 2 项成本').inputValue(), '10.00');
+
+  await sitePage.getByRole('button', { name: '确认全部明细' }).click();
+  await sitePage.getByRole('button', { name: '生成草稿' }).click();
+  await sitePage.locator('[data-testid="v2-draft-status"]').waitFor();
+  const statusText = await sitePage.locator('[data-testid="v2-draft-status"]').innerText();
+  const m = statusText.match(/#(\d+)/);
+  assert.ok(m, `Expected draft ID in status "${statusText}"`);
+  const draftId = Number(m[1]);
+
+  await sitePage.getByRole('button', { name: '提交财务审批' }).click();
+  await sitePage.waitForFunction(
+    () => document.querySelector('[data-testid="v2-draft-status"]')?.textContent?.includes('pending')
+  );
+  await sitePage.close();
+
+  const finPage = await finCtx.newPage();
+  await finPage.goto(`${baseUrl}/v2`);
+  await finPage.getByRole('button', { name: '刷新待办' }).click();
+  const card = finPage.locator('[data-testid="v2-pending"] article').filter({ hasText: `#${draftId}` });
+  await card.waitFor();
+  await card.getByRole('button', { name: '审批过账' }).click();
+  await card.waitFor({ state: 'detached' });
+  await finPage.close();
+
+  const db = new DatabaseSync(dbFile, { readOnly: true });
+  const dr = db.prepare('SELECT status, receipt_json FROM v2_draft WHERE id=?').get(draftId);
+  assert.equal(dr.status, 'approved');
+  const eventId = JSON.parse(dr.receipt_json).receipts[0].eventId;
+  const lines = db.prepare('SELECT item_name, line_cost_cent FROM item_line WHERE event_id=? ORDER BY id').all(eventId);
+  assert.equal(lines.length, 2);
+  assert.equal(lines.reduce((s, r) => s + r.line_cost_cent, 0), 7500);
+  assertLedgerInvariants(db);
+  db.close();
+});
+
+test('A03 Browser E2E: 逐键 12.34 (第2项/旧欠/预付) 过账7734分 + reextract 原话修订 + 退回原因展示并保存新版本', async () => {
+  // 1) 逐键输入 12.34 + 过账 65.00 + 12.34 = 7734 分
+  const sitePage = await siteCtx.newPage();
+  await sitePage.goto(`${baseUrl}/v2`);
+
+  await sitePage.getByLabel('另还旧欠', { exact: true }).check();
+  const oldBox = sitePage.getByLabel('另还旧欠金额');
+  await oldBox.fill('');
+  const oldSeq = [];
+  for (const ch of ['1', '2', '.', '3', '4']) {
+    await oldBox.press(ch);
+    oldSeq.push(await oldBox.inputValue());
+  }
+  assert.deepEqual(oldSeq, ['1', '12', '12.', '12.3', '12.34']);
+  await sitePage.getByLabel('另还旧欠', { exact: true }).uncheck();
+
+  await sitePage.getByLabel('抵扣已有预付款', { exact: true }).check();
+  const prepayBox = sitePage.getByLabel('预付抵扣金额');
+  await prepayBox.fill('');
+  const prepaySeq = [];
+  for (const ch of ['1', '2', '.', '3', '4']) {
+    await prepayBox.press(ch);
+    prepaySeq.push(await prepayBox.inputValue());
+  }
+  assert.deepEqual(prepaySeq, ['1', '12', '12.', '12.3', '12.34']);
+  await sitePage.getByLabel('抵扣已有预付款', { exact: true }).uncheck();
+
+  // Extract 2-line draft, then type 12.34 sequentially into line 2 cost -> 7734 cent
+  await sitePage.getByLabel('原话证据').fill('买电表1块65元，另买胶带2卷10元');
+  await sitePage.getByRole('button', { name: '从文字提取候选' }).click();
+  await sitePage.locator('[data-testid="v2-items"]').waitFor();
+  await sitePage.getByRole('button', { name: '确认全部明细' }).click();
+
+  const line2Cost = sitePage.getByLabel('第 2 项成本');
+  await line2Cost.fill('');
+  const lineSeq = [];
+  for (const ch of ['1', '2', '.', '3', '4']) {
+    await line2Cost.press(ch);
+    lineSeq.push(await line2Cost.inputValue());
+  }
+  assert.deepEqual(lineSeq, ['1', '12', '12.', '12.3', '12.34']);
+  await sitePage.getByLabel('第 1 项规格').fill('DDS238');
+
+  await sitePage.getByRole('button', { name: '生成草稿' }).click();
+  await sitePage.locator('[data-testid="v2-draft-status"]').waitFor();
+  const draft1Id = Number((await sitePage.locator('[data-testid="v2-draft-status"]').innerText()).match(/#(\d+)/)[1]);
+
+  // 2) Reextract the same draft to "一块水表88元" -> 1 line 8800 cent, source_revision_count = 1
+  sitePage.once('dialog', (d) => d.accept());
+  await sitePage.getByLabel('原话证据').fill('一块水表88元');
+  await sitePage.getByRole('button', { name: '从文字提取候选' }).click();
+  await sitePage.waitForFunction(() => document.querySelector('[aria-label="品名"]')?.value === '水表');
+  assert.equal(await sitePage.getByLabel('成本').inputValue(), '88.00');
+  await sitePage.getByRole('button', { name: '保存本页修改' }).click();
+  await sitePage.waitForFunction(
+    () => document.querySelector('[data-testid="v2-draft-status"]')?.textContent?.includes('第 2 版')
+  );
+
+  // Submit -> Finance returns -> Site opens & sees return reason -> edits back to 7734 cent & saves -> approves
+  await sitePage.getByRole('button', { name: '提交财务审批' }).click();
+  await sitePage.waitForFunction(
+    () => document.querySelector('[data-testid="v2-draft-status"]')?.textContent?.includes('pending')
+  );
+  await sitePage.close();
+
+  const finPage = await finCtx.newPage();
+  await finPage.goto(`${baseUrl}/v2`);
+  await finPage.getByRole('button', { name: '刷新待办' }).click();
+  const retCard = finPage.locator('[data-testid="v2-pending"] article').filter({ hasText: `#${draft1Id}` });
+  await retCard.waitFor();
+  await retCard.getByRole('button', { name: '退回' }).click();
+  await retCard.waitFor({ state: 'detached' });
+
+  // Site reopens returned draft, verifies return reason shown, fills 65 + 12.34 = 77.34 & submits
+  const sitePage2 = await siteCtx.newPage();
+  await sitePage2.goto(`${baseUrl}/v2`);
+  await sitePage2.getByRole('button', { name: '打开我的草稿' }).click();
+  const pickBtn = sitePage2.getByRole('button', { name: new RegExp(`#${draft1Id}\\b`) });
+  await pickBtn.waitFor();
+  await pickBtn.click();
+
+  await sitePage2.locator('[data-testid="v2-return-reason"]').waitFor();
+  assert.match(await sitePage2.locator('[data-testid="v2-return-reason"]').innerText(), /退回补正/);
+
+  sitePage2.once('dialog', (d) => d.accept());
+  await sitePage2.getByLabel('原话证据').fill('买电表1块65元，另买胶带2卷10元');
+  await sitePage2.getByRole('button', { name: '从文字提取候选' }).click();
+  await sitePage2.locator('[data-testid="v2-items"]').waitFor();
+  await sitePage2.getByRole('button', { name: '确认全部明细' }).click();
+
+  const l2Cost = sitePage2.getByLabel('第 2 项成本');
+  await l2Cost.fill('');
+  await l2Cost.pressSequentially('12.34');
+  await sitePage2.getByLabel('第 1 项规格').fill('DDS238');
+  await sitePage2.getByRole('button', { name: '保存本页修改' }).click();
+  await sitePage2.waitForFunction(
+    () => !document.querySelector('[data-testid="v2-draft-status"]')?.textContent?.includes('有未保存修改') &&
+      document.querySelector('[data-testid="v2-draft-status"]')?.textContent?.includes('editing')
+  );
+  await sitePage2.getByRole('button', { name: '提交财务审批' }).click();
+  await sitePage2.waitForFunction(
+    () => document.querySelector('[data-testid="v2-draft-status"]')?.textContent?.includes('pending')
+  );
+  await sitePage2.close();
+
+  await finPage.getByRole('button', { name: '刷新待办' }).click();
+  const appCard = finPage.locator('[data-testid="v2-pending"] article').filter({ hasText: `#${draft1Id}` });
+  await appCard.waitFor();
+  await appCard.getByRole('button', { name: '审批过账' }).click();
+  await appCard.waitFor({ state: 'detached' });
+  await finPage.close();
+
+  const db = new DatabaseSync(dbFile, { readOnly: true });
+  const dr = db.prepare('SELECT status, return_reason, source_revision_count, receipt_json FROM v2_draft WHERE id=?').get(draft1Id);
+  assert.equal(dr.status, 'approved');
+  assert.equal(dr.return_reason, '退回补正');
+  assert.ok(dr.source_revision_count >= 2);
+  const revCount = db.prepare('SELECT count(*) c FROM v2_source_revision WHERE draft_id=?').get(draft1Id).c;
+  assert.equal(revCount, dr.source_revision_count);
+  const eventId = JSON.parse(dr.receipt_json).receipts[0].eventId;
+  const lines = db.prepare('SELECT item_name, spec, line_cost_cent FROM item_line WHERE event_id=? ORDER BY id').all(eventId);
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0].spec, 'DDS238');
+  assert.equal(lines.reduce((s, r) => s + r.line_cost_cent, 0), 7734);
+  assertLedgerInvariants(db);
+  db.close();
+});
