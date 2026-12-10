@@ -45,9 +45,9 @@ const RULES = [
   },
   {
     id: 'K04',
-    desc: '禁止对金额使用 ??0 或 ||0 压平四态编码',
+    desc: '禁止对金额使用 ??0 或 ||0 或三元压平四态编码',
     appliesTo: (f) => f.startsWith('app/') || f.startsWith('lib/'),
-    regex: /(?:(?:paidCent|costCent|buyUnitCent|settlementReferenceCent|amountCent|payableCent|oldDebtCent|prepayCent)\s*(?:\?\?|\|\|)\s*0|toCent\([^)]*\)\s*\|\|\s*0)/g,
+    regex: /(?:(?:paidCent|costCent|buyUnitCent|settlementReferenceCent|amountCent|payableCent|oldDebtCent|prepayCent)\s*(?:\?\?|\|\|)\s*0|toCent\([^)]*\)\s*\|\|\s*0|(?:paidCent|costCent|buyUnitCent|settlementReferenceCent|amountCent|payableCent|oldDebtCent|prepayCent|totalCent)\s*(?:===|==)\s*null\s*\?\s*0\s*:|(?:paidCent|costCent|buyUnitCent|settlementReferenceCent|amountCent|payableCent|oldDebtCent|prepayCent|totalCent)\s*(?:!==|!=)\s*null\s*\?[^:]+:\s*0)/g,
   },
   {
     id: 'K07',

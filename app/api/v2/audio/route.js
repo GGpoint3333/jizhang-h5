@@ -10,10 +10,13 @@ export async function POST(req) {
   if (!user) return json({ error: 'UNAUTHORIZED' }, 401);
   try {
     const origin = req.headers.get('origin');
-    if (origin && new URL(origin).host !== new URL(req.url).host) return json({ error: 'DENIED' }, 403);
-    const projectId = Number(req.headers.get('x-v2-project-id'));
-    if (!Number.isSafeInteger(projectId) || !abilityOf(db(), user, projectId).ability.can('create', 'Draft')) {
-      return json({ error: 'DENIED' }, 403);
+    const rawPid = Number(req.headers.get('x-v2-project-id'));
+    const projectId = Number.isSafeInteger(rawPid) && rawPid > 0 ? rawPid : null;
+    if (origin && new URL(origin).host !== new URL(req.url).host) {
+      throw Object.assign(new Error('DENIED'), { code: 'DENIED', projectId });
+    }
+    if (!projectId || !abilityOf(db(), user, projectId).ability.can('create', 'Draft')) {
+      throw Object.assign(new Error('DENIED'), { code: 'DENIED', projectId });
     }
     if (Number(req.headers.get('content-length') || 0) > 8 * 1024 * 1024) return json({ error: 'BAD_INPUT' }, 400);
     const audio = Buffer.from(await req.arrayBuffer());

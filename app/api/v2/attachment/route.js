@@ -6,6 +6,7 @@ import { db, json, currentUser, fail } from '@/lib/api.mjs';
 import { abilityOf } from '@/lib/v2-policy.mjs';
 import { audit } from '@/lib/audit.mjs';
 import { tx } from '@/lib/db.mjs';
+import { withJournal } from '@/lib/v2-store.mjs';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -19,19 +20,34 @@ function location() {
 }
 
 function scopeAttachment(d, user, docId, write = false) {
-  const row = d.prepare(
+  let row = d.prepare(
     `SELECT v.id draft_id,v.owner_id,v.project_id FROM v2_draft v
      JOIN ledger_event e ON e.id=CAST(json_extract(v.receipt_json,'$.receipts[0].eventId') AS INTEGER)
      WHERE e.doc_id=? AND v.status='approved'`
   ).get(docId);
+  if (!row) {
+    row = d.prepare(
+      `SELECT NULL AS draft_id, d.project_id,
+         COALESCE(adj.requested_by, d.recorder) AS owner_id
+       FROM business_doc d
+       JOIN ledger_event e ON e.doc_id = d.id
+       LEFT JOIN v2_adjustment adj ON adj.project_id = d.project_id
+         AND json_extract(adj.receipt_json, '$.businessNo') = d.business_no
+       WHERE d.id = ? AND e.state = 'posted'
+       ORDER BY adj.id DESC
+       LIMIT 1`
+    ).get(docId);
+  }
   if (!row) denied();
   const { role, ability } = abilityOf(d, user, row.project_id);
-  if (!role) denied();
+  if (!role) throw Object.assign(new Error('DENIED'), { code: 'DENIED', projectId: row.project_id });
   const isAssignee = role === 'site'
     ? !!d.prepare('SELECT 1 FROM doc_assignee WHERE doc_id=? AND user_id=?').get(docId, user.id)
     : false;
   const action = write ? 'write' : 'read';
-  if (!ability.can(action, subject('Attachment', { ownerId: row.owner_id, isAssignee }))) denied();
+  if (!ability.can(action, subject('Attachment', { ownerId: row.owner_id, isAssignee }))) {
+    throw Object.assign(new Error('DENIED'), { code: 'DENIED', projectId: row.project_id });
+  }
   return row;
 }
 
@@ -63,7 +79,8 @@ export async function POST(req) {
     dest = join(root, key);
     await writeFile(dest, bytes, { flag: 'wx' });
     const digest = createHash('sha256').update(bytes).digest('hex');
-    const result = tx(d, () => {
+    const reqKey = `uploadAttachment:${docId}:${digest}`;
+    const result = withJournal(d, user, 'uploadAttachment', reqKey, { docId, projectId: row.project_id, key, digest, mediaType }, () => tx(d, () => {
       const info = d.prepare('INSERT INTO attachment(doc_id,object_key,sha256,uploader,media_type) VALUES(?,?,?,?,?)')
         .run(docId, key, digest, user.id, mediaType);
       audit(d, {
@@ -76,7 +93,7 @@ export async function POST(req) {
         after: { docId, sha256: digest },
       });
       return { id: Number(info.lastInsertRowid), docId, sha256: digest, mediaType };
-    });
+    }));
     return json(result, 201);
   } catch (e) {
     if (dest) await unlink(dest).catch(() => {});

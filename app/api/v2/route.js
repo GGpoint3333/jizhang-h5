@@ -80,19 +80,26 @@ export async function POST(req) {
       case 'extract': {
         const input = parse(Input.extract, b.input);
         const { ability } = abilityOf(d, user, input.projectId);
-        if (!ability.can('create', 'Draft')) return json({ error: 'DENIED' }, 403);
+        if (!ability.can('create', 'Draft')) {
+          throw Object.assign(new Error('DENIED'), { code: 'DENIED', projectId: input.projectId });
+        }
         const extracted = extractCandidate(input.text, input.projectId, input.today);
         return json({ ...extracted, ...(input.ctxToken ? { ctxToken: input.ctxToken } : {}) });
       }
       case 'shadow': {
         const input = parse(Input.extract, b.input);
         const { ability } = abilityOf(d, user, input.projectId);
-        if (!ability.can('create', 'Draft')) return json({ error: 'DENIED' }, 403);
+        if (!ability.can('create', 'Draft')) {
+          throw Object.assign(new Error('DENIED'), { code: 'DENIED', projectId: input.projectId });
+        }
         return json(shadowCompare(d, input));
       }
       default: return json({ error: 'BAD_ACTION' }, 400);
     }
   } catch (e) {
-    return fail(e, req, user, `v2:${b.action || 'unknown'}`);
+    const pid = Number(b?.input?.projectId ?? b?.input?.candidate?.projectId);
+    return fail(e, req, user, `v2:${b.action || 'unknown'}`, {
+      projectId: Number.isSafeInteger(pid) && pid > 0 ? pid : null,
+    });
   }
 }

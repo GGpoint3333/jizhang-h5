@@ -1,6 +1,7 @@
 "use client";
 // 我的（V4.0）：身份/角色/退出；主管理额外有系统管理入口。
 import { useSession, api, TopBar } from "@/components/shared.jsx";
+import { clearOfflineForUser } from "@/lib/v2-outbox.mjs";
 
 const ROLE_LABEL = { admin: "主管理", owner: "老板", material: "材料员", field: "施工员", finance: "财务" };
 const ROLE_DESC = {
@@ -17,6 +18,7 @@ function Me() {
   if (!user) { if (typeof window !== "undefined") window.location.href = "/"; return null; }
   async function out() {
     await api("/api/me", { method: "POST" });
+    await clearOfflineForUser(user.id);
     await refresh();
     window.location.href = "/";
   }

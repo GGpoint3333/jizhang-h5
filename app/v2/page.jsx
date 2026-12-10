@@ -120,6 +120,7 @@ export default function V2Page() {
   const [mic, setMic] = useState('idle');
   const [asrAvailable, setAsrAvailable] = useState(false);
   const [oldDocs, setOldDocs] = useState([]);
+  const [prepaySources, setPrepaySources] = useState([]);
   const [openDrafts, setOpenDrafts] = useState([]);
   const [conflict, setConflict] = useState(null);
 
@@ -214,6 +215,33 @@ export default function V2Page() {
         setError(e.message || String(e));
       });
   }, [loaded, user?.id, bumpCtx]);
+
+  // 加载可用预付款源列表（M14 PrepaySource DTO）
+  useEffect(() => {
+    if (!user?.id || !projectId || !['owner', 'finance', 'site', 'employee'].includes(role)) {
+      setPrepaySources([]);
+      return;
+    }
+    let active = true;
+    const sentCtx = ctxTokenRef.current;
+    api(`/api/v2?resource=prepaySources&projectId=${projectId}`)
+      .then((r) => {
+        if (!active || ctxTokenRef.current !== sentCtx) return;
+        setPrepaySources(r.sources || []);
+      })
+      .catch(() => {
+        if (active) setPrepaySources([]);
+      });
+    return () => { active = false; };
+  }, [user?.id, projectId, role]);
+
+  useEffect(() => {
+    if (!loaded || !user?.id || !projectsLoaded || typeof window === 'undefined') return;
+    const did = Number(new URLSearchParams(window.location.search).get('draftId'));
+    if (Number.isSafeInteger(did) && did > 0) {
+      openMine(did);
+    }
+  }, [loaded, user?.id, projectsLoaded]);
 
   // 加载 Dexie 本地缓冲与离线队列（按 userId + projectId 分隔）
   useEffect(() => {
@@ -346,7 +374,6 @@ export default function V2Page() {
     quantity: items[0].quantity,
     unit: items[0].unit,
     buyUnitCent: items[0].buyUnitCent,
-    settlementReferenceCent: items[0].settlementReferenceCent,
     recipient: items[0].recipient,
     costCent: sumLineCosts(items),
   });
@@ -403,15 +430,16 @@ export default function V2Page() {
 
   const create = async () => {
     if (candidate.projectId !== projectId || question?.field === 'items' || question?.field === 'projectId' || lineError || invalidMoney || !candidate.costCent) return;
+    const reqKey = `create-${user?.id || 0}-${projectId}-${crypto.randomUUID().slice(0, 12)}`;
+    const payload = { kind, candidate, sourceText: sourceText || null, requestKey: reqKey };
     try {
-      const r = await call('create', { kind, candidate, sourceText: sourceText || null });
+      const r = await call('create', payload);
       setDraft(r);
       await saveDraftBuffer({ userId: user.id, projectId, draftId: r.draftId, revision: r.revision, status: r.status, candidate: r.candidate, sourceText });
     } catch (e) {
       if (!e.status) {
-        const reqKey = `offline-create-${crypto.randomUUID()}`;
         await saveDraftBuffer({ userId: user.id, projectId, candidate, sourceText });
-        await enqueueOutbox({ requestKey: reqKey, userId: user.id, projectId, action: 'create', payload: { kind, candidate, sourceText: sourceText || null } });
+        await enqueueOutbox({ requestKey: reqKey, userId: user.id, projectId, action: 'create', payload });
         await syncOfflineLists(user.id, projectId);
         setError('网络失败：输入已保留并进入离线队列，恢复联网后可重发。');
       }
@@ -841,9 +869,10 @@ export default function V2Page() {
   const show = (s) => activeScreen === 'all' || activeScreen === s;
 
   const formatExpectedRemaining = (c) => {
-    const paidPart = c.paidCent == null ? 0 : c.paidCent;
-    const prepayPart = c.prepay == null || c.prepay.amountCent == null ? 0 : c.prepay.amountCent;
-    return yuan(Math.max(0, c.costCent - paidPart - prepayPart));
+    let rem = c.costCent;
+    if (c.paidCent != null) rem -= c.paidCent;
+    if (c.prepay?.amountCent != null) rem -= c.prepay.amountCent;
+    return yuan(Math.max(0, rem));
   };
 
   return (
@@ -925,6 +954,7 @@ export default function V2Page() {
                 setAdjustments([]);
                 setPrepayUndoPending([]);
                 setOldDocs([]);
+                setPrepaySources([]);
                 setOpenDrafts([]);
                 setConflict(null);
                 setError('');
@@ -1255,15 +1285,25 @@ export default function V2Page() {
                   onCommitCent={(v) => setCandidate((c) => (c.prepay ? { ...c, prepay: { ...c.prepay, amountCent: v } } : c))}
                   onValidityChange={(inv) => setFieldInvalid('prepay', inv)}
                 />
-                <input
-                  aria-label="预付款现金行编号"
-                  placeholder="从授权付款记录选择编号"
-                  inputMode="numeric"
+                <select
+                  aria-label="选择预付款单"
                   style={control}
                   value={candidate.prepay.sourceCashLineId || ''}
                   onChange={(e) => set('prepay', { ...candidate.prepay, sourceCashLineId: Number(e.target.value) || null })}
-                />
-                {!candidate.prepay.sourceCashLineId && <p role="status">抵扣哪笔已付预付款？请先核对付款编号。</p>}
+                >
+                  <option value="">请选择可用预付款单…</option>
+                  {prepaySources.map((s) => (
+                    <option key={s.cashLineId} value={s.cashLineId}>
+                      {`${s.businessNo} · ${s.counterparty || s.payee || '未填往来方'} · 余 ${yuan(s.unappliedCent)} 元`}
+                    </option>
+                  ))}
+                  {candidate.prepay.sourceCashLineId && !prepaySources.some((s) => s.cashLineId === candidate.prepay.sourceCashLineId) && (
+                    <option value={candidate.prepay.sourceCashLineId}>
+                      {`预付款记录 #${candidate.prepay.sourceCashLineId}`}
+                    </option>
+                  )}
+                </select>
+                {!candidate.prepay.sourceCashLineId && <p role="status">抵扣哪笔已付预付款？请选择预付款单。</p>}
               </div>
             )}
 
