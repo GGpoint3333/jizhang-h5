@@ -30,7 +30,7 @@ test('multi-line contract rejects missing lines and wrong total',()=>{
   assert.equal(Candidate.safeParse({...c,items:[{...c.items[0],extra:'unknown'},c.items[1]]}).success,false);
 });
 test('unpunctuated and variant delimiters cannot silently truncate purchases',()=>{
-  for(const text of ['买电表1块65元另买胶带2卷10元','买电表1块65元、另买胶带2卷10元','买电表1块65元。另买胶带2卷10元']) {
+  for(const text of ['买电表1块65元另买胶带2卷10元','买电表1块65元和胶带2卷10元','买电表1块65元、另买胶带2卷10元','买电表1块65元。另买胶带2卷10元']) {
     const r=extractCandidate(text,1,'2026-12-09');
     assert.equal(r.candidate.items?.length,2,text);
     assert.equal(r.candidate.costCent,7500,text);

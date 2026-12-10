@@ -1,5 +1,5 @@
 import { db, json, body, currentUser, fail } from '@/lib/api.mjs';
-import { Input, parse, projects, grantRole, revokeRole, createDraft, readDraft, editDraft,
+import { Input, parse, projects, grantRole, revokeRole, createDraft, readDraft, editDraft, reextractDraft,
   submitDraft, decideDraft, pending, factQuery, openOldDocs, myDrafts,
   requestPrepayUndo, pendingPrepayUndo, decidePrepayUndo } from '@/lib/v2.mjs';
 import { extractCandidate } from '@/lib/v2-extract.mjs';
@@ -36,6 +36,7 @@ export async function POST(req) {
       case 'revoke': return json(revokeRole(d,user,b.input));
       case 'create': return json(createDraft(d,user,b.input),201);
       case 'edit': return json(editDraft(d,user,b.input));
+      case 'reextract': return json(reextractDraft(d,user,b.input));
       case 'submit': return json(submitDraft(d,user,b.input));
       case 'decide': return json(decideDraft(d,user,b.input));
       case 'query': return json(factQuery(d,user,b.input));

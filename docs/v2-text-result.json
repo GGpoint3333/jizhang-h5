@@ -1,0 +1,156 @@
+{
+  "synthetic": true,
+  "viewport": {
+    "width": 500,
+    "height": 881
+  },
+  "transactions": 10,
+  "dates": [
+    "2026-12-07",
+    "2026-12-08",
+    "2026-12-09"
+  ],
+  "initialCosts": [
+    32140,
+    21288
+  ],
+  "initialCashOutflow": [
+    8500,
+    2400
+  ],
+  "finalSql": [
+    {
+      "projectId": 1,
+      "costCent": 149106,
+      "cashNetCent": -47000
+    },
+    {
+      "projectId": 2,
+      "costCent": 21288,
+      "cashNetCent": -2400
+    }
+  ],
+  "multi": {
+    "businessNo": "BMXGVLKGRCBF59B",
+    "items": 2,
+    "costCent": 7500,
+    "ledgerEventDelta": 1
+  },
+  "keyboard": {
+    "businessNo": "BMXGVLLB7240EB4",
+    "lineCent": 1234,
+    "totalCent": 7734
+  },
+  "replacement": {
+    "draftId": 14,
+    "item": "水表",
+    "costCent": 8800
+  },
+  "textRepair": {
+    "joinedMaterial": {
+      "costCent": 7500,
+      "items": 2,
+      "rejectedCreateStatus": 400,
+      "rejectedEditStatus": 400,
+      "formalEventDelta": 0
+    },
+    "sameDraft": {
+      "draftId": 15,
+      "revision": 2,
+      "item": "水表",
+      "costCent": 8800,
+      "priorSourceRevisions": 1
+    },
+    "query": {
+      "unknownStatus": "missing",
+      "unknownItem": "陌生扳手",
+      "ambiguousSpendStatus": "needMetric",
+      "wrongProjectStatus": "projectSelectionRequired",
+      "lastMonthStatus": "missing",
+      "settlementStatus": "referenceOnly"
+    }
+  },
+  "partialPayment": {
+    "businessNo": "BMXGVLMIJ6E0C37",
+    "documentPaidCent": 2000,
+    "itemPaidCent": null,
+    "payableCent": 5500
+  },
+  "fullExample": {
+    "businessNo": "BMXGVLMK4BDACA5",
+    "costCent": 7500,
+    "cashNetDeltaCent": -6500,
+    "newPayableCent": 5500,
+    "oldPayableCent": 0,
+    "replayBusinessNo": "BMXGVLMK4BDACA5"
+  },
+  "lostResponse": {
+    "draftId": 19,
+    "replay": true,
+    "businessNo": "BMXGVLMNE1B47C5",
+    "extraEvents": 0
+  },
+  "prepayUndo": {
+    "businessNo": "BMXGVLMP0D461A5",
+    "sourceCashLineId": 14,
+    "appliedCent": 30000,
+    "payableBeforeCent": 50000,
+    "payableAfterCent": 80000,
+    "cashDeltaCent": 0,
+    "selfApprovalStatus": 403,
+    "pendingCount": 1,
+    "decisionReplay": true
+  },
+  "naturalQuery": {
+    "settlementReferenceCent": 6000,
+    "followItem": "合成新材料牌",
+    "followBuyUnitCent": 900,
+    "newItem": "合成付款带",
+    "unallocatedDocumentPaidCent": 2000,
+    "projectSwitchStatus": "needItem",
+    "managerMoneyStatus": 403,
+    "todayCostCent": 15234
+  },
+  "invoice": {
+    "internalNo": "SYN-INV-001",
+    "revision": 1,
+    "replay": true,
+    "ownerStatus": 200,
+    "managerStatus": 403,
+    "cashDeltaCent": 0
+  },
+  "attachment": {
+    "id": 1,
+    "docId": 22,
+    "bytes": 12,
+    "ownerStatus": 200,
+    "managerStatus": 403,
+    "badMimeStatus": 400
+  },
+  "export": {
+    "financeStatus": 200,
+    "managerStatus": 200,
+    "formulaEscaped": true,
+    "managerHasCostColumn": false
+  },
+  "migration": {
+    "fullChanged": 3,
+    "fullRepeat": 0,
+    "incrementalChanged": 1,
+    "incrementalRepeat": 0,
+    "rollback": {
+      "reverted": 3,
+      "retained": 1
+    },
+    "rollbackRepeat": {
+      "reverted": 0,
+      "retained": 1
+    },
+    "staleBefore": 409,
+    "staleAfter": 409,
+    "validRevision": 4,
+    "linkedEventId": 21,
+    "linkedDocId": 22
+  },
+  "revocationStatus": 403
+}

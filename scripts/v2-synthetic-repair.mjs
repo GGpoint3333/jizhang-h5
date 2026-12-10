@@ -26,6 +26,20 @@ if(i===1){const q=await v(fin,'query',{projectId:pid,metric:'cash',item:null});a
 for(let j=0;j<2;j++){const items=(await v(manager,'query',{projectId:ids[j],metric:'items',item:null})).items;assert(items.length);assert(items.every(x=>x.projectId===ids[j]&&!('costCent'in x)&&!('paidCent'in x)));}
 assert((await v(owner,'query',{projectId:ids[0],metric:'cost',item:null})).totalCent>0);
 console.log('10 transactions passed SQL & replay. project costs',costs,'outflow',cash);
+// A02: the second material has no second purchase verb. An old single-line candidate must not
+// enter even the draft table; the correct two-line candidate still follows the normal entry.
+const joinedText='买电表1块65元和胶带2卷10元';
+const joinedExtraction=await v(site,'extract',{text:joinedText,projectId:ids[0],today:'2026-12-09'});
+assert.equal(joinedExtraction.candidate.items.length,2);
+assert.equal(joinedExtraction.candidate.costCent,7500);
+const wrongCandidate={projectId:ids[0],businessDate:'2026-12-09',item:'电表',quantity:'1',unit:'块',
+  buyUnitCent:null,costCent:100,paidCent:null,supplier:null,recipient:null,settlementReferenceCent:null,
+  accountId:null,oldDebt:null,prepay:null};
+const beforeJoined=db.prepare("SELECT count(*) n FROM ledger_event WHERE state='posted'").get().n;
+const rejectedJoined=await site.request.post(url+'/api/v2',{data:{action:'create',input:{kind:'purchase',candidate:wrongCandidate,sourceText:joinedText}}});
+assert.equal(rejectedJoined.status(),400);assert.equal((await rejectedJoined.json()).error,'MULTI_ITEM_REQUIRES_REVIEW');
+assert.equal(db.prepare("SELECT count(*) n FROM ledger_event WHERE state='posted'").get().n,beforeJoined);
+console.log('joined material server-side missing-line rejection, zero formal posting passed');
 // Synthetic unposted document makes event ID differ from document ID; the linkage assertion cannot pass via coincidental equal counters.
 const gapDb=new DatabaseSync(file);gapDb.prepare('INSERT INTO business_doc(project_id,recorder,business_no,description) VALUES(?,?,?,?)')
   .run(ids[0],userIds.site,'SYNTHETIC-DOC-GAP','合成编号错位夹具');gapDb.close();
@@ -38,17 +52,23 @@ await pg.getByText('从文字提取候选').click();await extraction;
 await pg.getByTestId('v2-item-line').last().getByLabel('第 2 项成本').waitFor();
 assert.equal(await pg.getByTestId('v2-item-line').count(),2);
 assert.equal(await pg.getByRole('button',{name:'生成草稿'}).isEnabled(),false);
-assert.equal(await pg.getByText('明细成本合计：75.00 元').count(),1);
+await pg.getByText('明细成本合计：75.00 元').waitFor();
 await pg.getByLabel('第 2 项签收人').fill('合成签收乙');
 await pg.getByLabel('第 2 项成本').fill('11');
-assert.equal(await pg.getByText('明细成本合计：76.00 元').count(),1);
+await pg.getByLabel('第 2 项成本').blur();await pg.getByText('明细成本合计：76.00 元').waitFor();
 await pg.getByLabel('第 2 项成本').fill('10');
+await pg.getByLabel('第 2 项成本').blur();await pg.getByText('明细成本合计：75.00 元').waitFor();
 await pg.getByRole('button',{name:'确认全部明细'}).click();
 const beforeMulti=db.prepare("SELECT count(*) n FROM ledger_event WHERE state='posted'").get().n;
 const multiCreated=pg.waitForResponse(r=>r.url()===url+'/api/v2'&&r.request().postDataJSON()?.action==='create');
 await pg.getByRole('button',{name:'生成草稿'}).click();const mc=await multiCreated;assert.equal(mc.status(),201);
 const multiDraft=await mc.json();assert.equal(multiDraft.candidate.items.length,2);
 assert.equal(db.prepare("SELECT count(*) n FROM ledger_event WHERE state='posted'").get().n,beforeMulti);
+const bypassEdit=await site.request.post(url+'/api/v2',{data:{action:'edit',input:{draftId:multiDraft.draftId,
+  expectedRevision:multiDraft.revision,candidate:{...multiDraft.candidate,items:undefined,
+    costCent:6500,item:'电表',quantity:'1',unit:'块',buyUnitCent:null,settlementReferenceCent:null,recipient:null}}}});
+assert.equal(bypassEdit.status(),400);assert.equal((await bypassEdit.json()).error,'MULTI_ITEM_REQUIRES_REVIEW');
+assert.equal(db.prepare('SELECT revision FROM v2_draft WHERE id=?').get(multiDraft.draftId).revision,multiDraft.revision);
 // Same browser context, second real tab: stale revision must not silently overwrite.
 const tab2=await site.newPage();await tab2.goto(url+'/v2');await tab2.getByRole('button',{name:'打开我的草稿'}).click();
 await tab2.getByRole('button',{name:new RegExp('#'+multiDraft.draftId+' ')}).click();
@@ -81,9 +101,11 @@ await editPage.getByRole('button',{name:'从文字提取候选'}).click();
 await editPage.getByTestId('v2-item-line').last().waitFor();
 assert.equal(await editPage.getByTestId('v2-item-line').count(),2);
 const lineCostInput=editPage.getByLabel('第 2 项成本');await lineCostInput.fill('');
-await lineCostInput.pressSequentially('12.34',{delay:25});
+for(const [key,expected] of [['1','1'],['2','12'],['.','12.'],['3','12.3'],['4','12.34']]){
+  await lineCostInput.press(key);assert.equal(await lineCostInput.inputValue(),expected);
+}
 assert.equal(await lineCostInput.inputValue(),'12.34');
-assert.equal(await editPage.getByText('明细成本合计：77.34 元').count(),1);
+await lineCostInput.blur();await editPage.getByText('明细成本合计：77.34 元').waitFor();
 await lineCostInput.fill('12.345');assert.equal(await editPage.getByRole('button',{name:'生成草稿'}).isEnabled(),false);
 await lineCostInput.fill('12.34');await lineCostInput.blur();
 await editPage.getByRole('button',{name:'确认全部明细'}).click();
@@ -104,8 +126,9 @@ assert.equal(editedReceipt.costCent,7734);
 assert.equal(db.prepare('SELECT sum(line_cost_cent) n FROM item_line WHERE event_id=?').get(editedReceipt.receipts[0].eventId).n,7734);
 await editPage.getByRole('button',{name:'新建另一笔'}).click();
 await editPage.getByLabel('原话证据').fill('一块水表88元');
+const waterExtract=editPage.waitForResponse(r=>r.url()===url+'/api/v2'&&r.request().postDataJSON()?.action==='extract'&&r.request().postDataJSON()?.input?.text==='一块水表88元');
 await editPage.getByRole('button',{name:'从文字提取候选'}).click();
-await editPage.getByLabel('品名',{exact:true}).waitFor();
+await waterExtract;await editPage.waitForFunction(()=>document.querySelector('input[aria-label="品名"]')?.value==='水表');
 assert.equal(await editPage.getByLabel('品名',{exact:true}).inputValue(),'水表');
 assert.equal(await editPage.getByTestId('v2-item-line').count(),0);
 assert.equal(await editPage.getByLabel('成本',{exact:true}).inputValue(),'88.00');
@@ -113,6 +136,30 @@ const waterCreated=editPage.waitForResponse(r=>r.url()===url+'/api/v2'&&r.reques
 await editPage.getByRole('button',{name:'生成草稿'}).click();const wr=await waterCreated;assert.equal(wr.status(),201);
 const waterDraft=await wr.json();assert.equal(waterDraft.candidate.item,'水表');assert.equal(waterDraft.candidate.items,undefined);
 assert.equal(waterDraft.candidate.costCent,8800);
+const sameDraftPage=await site.newPage();await sameDraftPage.goto(url+'/v2');
+await sameDraftPage.getByLabel('原话证据').fill('买电表1块65元和胶带2卷10元');
+await sameDraftPage.getByRole('button',{name:'从文字提取候选'}).click();
+await sameDraftPage.getByTestId('v2-item-line').last().waitFor();
+await sameDraftPage.getByRole('button',{name:'确认全部明细'}).click();
+await sameDraftPage.getByRole('button',{name:'生成草稿'}).click();
+await sameDraftPage.getByTestId('v2-draft-status').waitFor();
+const sameId=Number((await sameDraftPage.getByTestId('v2-draft-status').innerText()).match(/#(\d+)/)[1]);
+await sameDraftPage.getByLabel('原话证据').fill('一块水表88元');
+sameDraftPage.once('dialog',d=>d.accept());
+const sameExtract=sameDraftPage.waitForResponse(r=>r.url()===url+'/api/v2'&&r.request().postDataJSON()?.action==='extract');
+await sameDraftPage.getByRole('button',{name:'从文字提取候选'}).click();await sameExtract;
+await sameDraftPage.waitForFunction(()=>document.querySelector('input[aria-label="品名"]')?.value==='水表');
+assert.equal(await sameDraftPage.getByTestId('v2-item-line').count(),0);
+await sameDraftPage.getByRole('button',{name:'保存本页修改'}).click();
+await sameDraftPage.getByText('第 2 版').waitFor();
+const sameRow=db.prepare('SELECT id,source_text,candidate_json FROM v2_draft WHERE id=?').get(sameId);
+assert.equal(sameRow.source_text,'一块水表88元');assert.equal(JSON.parse(sameRow.candidate_json).items,undefined);
+assert.equal(JSON.parse(sameRow.candidate_json).costCent,8800);
+assert.equal(db.prepare('SELECT count(*) n FROM v2_source_revision WHERE draft_id=?').get(sameId).n,1);
+await sameDraftPage.reload();await sameDraftPage.getByRole('button',{name:'打开我的草稿'}).click();
+await sameDraftPage.getByRole('button',{name:new RegExp('#'+sameId+' ')}).click();
+await sameDraftPage.waitForFunction(()=>document.querySelector('input[aria-label="品名"]')?.value==='水表');
+assert.equal(await sameDraftPage.getByLabel('品名',{exact:true}).inputValue(),'水表');
 console.log('unpunctuated two lines, sequential 12.34 edit, reopen/post 77.34, same-page multi-to-single passed');
 // A→B→A: the old A response must not overwrite the new A page even when project ID matches again.
 const racePage=await site.newPage();await racePage.goto(url+'/v2');
@@ -230,10 +277,23 @@ const newItemAnswer=await textQuery(fin,ids[0],'合成付款带多少钱');
 assert.equal(newItemAnswer.item,'合成付款带');assert.equal(newItemAnswer.rows[0].costCent,1000);
 assert.equal(newItemAnswer.documents[0].paidCent,2000);assert.equal(newItemAnswer.rows[0].paymentAllocation,'unallocated');
 const switched=await textQuery(fin,ids[1],'那进货价呢');assert.equal(switched.status,'needItem');
+const wrongProject=await textQuery(fin,ids[0],'合成项目B花了多少钱');
+assert.equal(wrongProject.status,'projectSelectionRequired');assert.equal(wrongProject.costCent,undefined);
+const unknown=await textQuery(fin,ids[0],'陌生扳手多少钱');
+assert.equal(unknown.status,'missing');assert.equal(unknown.item,'陌生扳手');
+const ambiguousSpend=await textQuery(fin,ids[0],'合成新材料牌花了多少钱');
+assert.equal(ambiguousSpend.status,'needMetric');assert.equal(ambiguousSpend.costCent,undefined);
+const yesterday=await textQuery(fin,ids[0],'昨天合成新材料牌成本');
+const yesterdayDate=new Date(new Date().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai'})+'T00:00:00Z');
+yesterdayDate.setUTCDate(yesterdayDate.getUTCDate()-1);
+assert((yesterday.rows||[]).every(row=>row.businessDate===yesterdayDate.toISOString().slice(0,10)));
+const lastMonth=await textQuery(fin,ids[0],'上月合成新材料牌成本');assert.equal(lastMonth.status,'missing');
+const referenceOnly=await textQuery(fin,ids[0],'合成新材料牌结算单价多少');
+assert.equal(referenceOnly.status,'referenceOnly');assert.match(referenceOnly.note,/没有已确认结算单价/);
 const managerMoney=await manager.request.post(url+'/api/v2',{data:{action:'queryText',input:{projectId:ids[0],conversationId,text:'合成新材料牌多少钱'}}});
 assert.equal(managerMoney.status(),403);
 const todayAnswer=await textQuery(fin,ids[0],'今天这个项目花了多少钱');
-assert.equal(todayAnswer.costCent,db.prepare("SELECT sum(p.amount_cent) n FROM posted_allocation p JOIN ledger_event e ON e.id=p.event_id WHERE p.project_id=? AND p.basis='cost' AND e.business_date='2026-12-09'").get(ids[0]).n);
+assert.equal(todayAnswer.costCent,db.prepare("SELECT COALESCE(sum(p.amount_cent),0) n FROM posted_allocation p JOIN ledger_event e ON e.id=p.event_id WHERE p.project_id=? AND p.basis='cost' AND e.business_date=?").get(ids[0],todayAnswer.businessDate).n);
 console.log('natural text price-side follow-up, new item, project reset, manager denial and today SQL passed');
 // Invoice is versioned metadata, not a cash posting; v2 role gate precedes legacy invoice functions.
 const invoiceInput={projectId:ids[0],invoiceId:null,internalNo:'SYN-INV-001',invoiceDate:'2026-12-09',
@@ -340,6 +400,11 @@ writeFileSync(artifactDir+'/result.json',JSON.stringify({synthetic:true,viewport
   multi:{businessNo:multiReceipt.businessNo,items:2,costCent:7500,ledgerEventDelta:1},
   keyboard:{businessNo:editedReceipt.businessNo,lineCent:1234,totalCent:7734},
   replacement:{draftId:waterDraft.draftId,item:'水表',costCent:8800},
+  textRepair:{joinedMaterial:{costCent:joinedExtraction.candidate.costCent,items:joinedExtraction.candidate.items.length,
+      rejectedCreateStatus:rejectedJoined.status(),rejectedEditStatus:bypassEdit.status(),formalEventDelta:0},
+    sameDraft:{draftId:sameId,revision:2,item:'水表',costCent:8800,priorSourceRevisions:1},
+    query:{unknownStatus:unknown.status,unknownItem:unknown.item,ambiguousSpendStatus:ambiguousSpend.status,
+      wrongProjectStatus:wrongProject.status,lastMonthStatus:lastMonth.status,settlementStatus:referenceOnly.status}},
   partialPayment:{businessNo:pr.businessNo,documentPaidCent:2000,itemPaidCent:null,payableCent:5500},
   fullExample:{businessNo:fr.businessNo,costCent:7500,cashNetDeltaCent:-6500,newPayableCent:5500,oldPayableCent:0,
     replayBusinessNo:frReplay.businessNo},
