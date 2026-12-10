@@ -1,0 +1,4 @@
+CREATE TABLE IF NOT EXISTS v2_control_identity (
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  account_uuid TEXT NOT NULL UNIQUE
+) STRICT;

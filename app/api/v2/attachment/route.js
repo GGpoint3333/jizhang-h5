@@ -5,6 +5,7 @@ import { db, json, currentUser, fail } from '@/lib/api.mjs';
 import { abilityOf } from '@/lib/v2.mjs';
 import { audit } from '@/lib/perm.mjs';
 import { tx } from '@/lib/db.mjs';
+import { assertControl, protectedV2Write } from '@/lib/v2-control.mjs';
 
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
@@ -31,7 +32,7 @@ export async function POST(req) {
   let dest;
   try {
     const origin=req.headers.get('origin');if(origin&&new URL(origin).host!==new URL(req.url).host)denied();
-    const d=db(),docId=Number(req.headers.get('x-v2-doc-id'));
+    const d=db(),docId=Number(req.headers.get('x-v2-doc-id'));assertControl(d);
     if(!Number.isSafeInteger(docId)||docId<=0)denied();
     const row=scope(d,user,docId,true),mediaType=(req.headers.get('content-type')||'').split(';')[0].toLowerCase();
     if(!['application/pdf','image/png','image/jpeg'].includes(mediaType))throw Object.assign(new Error('BAD_INPUT'),{code:'BAD_INPUT'});
@@ -41,20 +42,20 @@ export async function POST(req) {
     const key=randomBytes(24).toString('hex')+'.bin',root=location();await mkdir(root,{recursive:true});
     dest=join(root,key);await writeFile(dest,bytes,{flag:'wx'});
     const digest=createHash('sha256').update(bytes).digest('hex');
-    const result=tx(d,()=>{
+    const result=protectedV2Write(d,()=>tx(d,()=>{
       const info=d.prepare('INSERT INTO attachment(doc_id,object_key,sha256,uploader,media_type) VALUES(?,?,?,?,?)')
         .run(docId,key,digest,user.id,mediaType);
       audit(d,{requestId:'v2/attachment/'+info.lastInsertRowid,actorId:user.id,projectId:row.project_id,
         action:'v2_attachment',objectType:'attachment',objectKey:String(info.lastInsertRowid),after:{docId,sha256:digest}});
       return {id:Number(info.lastInsertRowid),docId,sha256:digest,mediaType};
-    });return json(result,201);
+    }));return json(result,201);
   }catch(e){if(dest)await unlink(dest).catch(()=>{});return fail(e,req,user,'v2:attachment-upload')}
 }
 export async function GET(req) {
   if(process.env.JIZHANG_V2_ENABLED!=='1')return json({error:'NOT_FOUND'},404);
   const user=currentUser(req);if(!user)return json({error:'UNAUTHORIZED'},401);
   try {
-    const d=db(),url=new URL(req.url),id=Number(url.searchParams.get('id'));
+    const d=db(),url=new URL(req.url),id=Number(url.searchParams.get('id'));assertControl(d);
     if(Number.isSafeInteger(id)&&id>0){
       const row=d.prepare('SELECT id,doc_id,object_key,sha256,media_type FROM attachment WHERE id=?').get(id);
       if(!row)denied();scope(d,user,row.doc_id);

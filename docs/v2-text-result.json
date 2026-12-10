@@ -31,13 +31,13 @@
     }
   ],
   "multi": {
-    "businessNo": "BMXGVLKGRCBF59B",
+    "businessNo": "BMXGVSDB4F62D82",
     "items": 2,
     "costCent": 7500,
     "ledgerEventDelta": 1
   },
   "keyboard": {
-    "businessNo": "BMXGVLLB7240EB4",
+    "businessNo": "BMXGVSE4A0EC808",
     "lineCent": 1234,
     "totalCent": 7734
   },
@@ -59,7 +59,8 @@
       "revision": 2,
       "item": "水表",
       "costCent": 8800,
-      "priorSourceRevisions": 1
+      "priorSourceRevisions": 1,
+      "stalePhysicalSnapshotStatus": 409
     },
     "query": {
       "unknownStatus": "missing",
@@ -71,27 +72,27 @@
     }
   },
   "partialPayment": {
-    "businessNo": "BMXGVLMIJ6E0C37",
+    "businessNo": "BMXGVSG1GE1C36A",
     "documentPaidCent": 2000,
     "itemPaidCent": null,
     "payableCent": 5500
   },
   "fullExample": {
-    "businessNo": "BMXGVLMK4BDACA5",
+    "businessNo": "BMXGVSG39C24C3B",
     "costCent": 7500,
     "cashNetDeltaCent": -6500,
     "newPayableCent": 5500,
     "oldPayableCent": 0,
-    "replayBusinessNo": "BMXGVLMK4BDACA5"
+    "replayBusinessNo": "BMXGVSG39C24C3B"
   },
   "lostResponse": {
     "draftId": 19,
     "replay": true,
-    "businessNo": "BMXGVLMNE1B47C5",
+    "businessNo": "BMXGVSG6Y76A04F",
     "extraEvents": 0
   },
   "prepayUndo": {
-    "businessNo": "BMXGVLMP0D461A5",
+    "businessNo": "BMXGVSG8J0363FB",
     "sourceCashLineId": 14,
     "appliedCent": 30000,
     "payableBeforeCent": 50000,

@@ -6,6 +6,7 @@ import { extractCandidate } from '@/lib/v2-extract.mjs';
 import { shadowCompare } from '@/lib/v2-shadow.mjs';
 import { queryText } from '@/lib/v2-query.mjs';
 import { v2Invoices, v2SaveInvoice } from '@/lib/v2-invoice.mjs';
+import { assertControl, protectedV2Write } from '@/lib/v2-control.mjs';
 
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
@@ -16,6 +17,7 @@ export async function GET(req) {
   if (!user) return json({error:'UNAUTHORIZED'},401);
   const d=db(), url=new URL(req.url);
   try {
+    assertControl(d);
     if (url.searchParams.get('resource')==='projects') return json({projects:projects(d,user)});
     if (url.searchParams.get('resource')==='draft') return json(readDraft(d,user,{draftId:Number(url.searchParams.get('id'))}));
     if (url.searchParams.get('resource')==='myDrafts') return json({drafts:myDrafts(d,user,Number(url.searchParams.get('projectId')))});
@@ -31,20 +33,22 @@ export async function POST(req) {
   if (!user) return json({error:'UNAUTHORIZED'},401);
   const d=db(), b=await body(req);
   try {
+    assertControl(d);
+    const write=fn=>protectedV2Write(d,fn);
     switch(b.action) {
-      case 'grant': return json(grantRole(d,user,b.input));
-      case 'revoke': return json(revokeRole(d,user,b.input));
-      case 'create': return json(createDraft(d,user,b.input),201);
-      case 'edit': return json(editDraft(d,user,b.input));
-      case 'reextract': return json(reextractDraft(d,user,b.input));
-      case 'submit': return json(submitDraft(d,user,b.input));
-      case 'decide': return json(decideDraft(d,user,b.input));
+      case 'grant': return json(write(()=>grantRole(d,user,b.input)));
+      case 'revoke': return json(write(()=>revokeRole(d,user,b.input)));
+      case 'create': return json(write(()=>createDraft(d,user,b.input)),201);
+      case 'edit': return json(write(()=>editDraft(d,user,b.input)));
+      case 'reextract': return json(write(()=>reextractDraft(d,user,b.input)));
+      case 'submit': return json(write(()=>submitDraft(d,user,b.input)));
+      case 'decide': return json(write(()=>decideDraft(d,user,b.input)));
       case 'query': return json(factQuery(d,user,b.input));
       case 'queryText': return json(queryText(d,user,b.input));
       case 'openOldDocs': return json(openOldDocs(d,user,b.input));
-      case 'requestPrepayUndo': return json(requestPrepayUndo(d,user,b.input),201);
-      case 'decidePrepayUndo': return json(decidePrepayUndo(d,user,b.input));
-      case 'saveInvoice': return json(v2SaveInvoice(d,user,b.input));
+      case 'requestPrepayUndo': return json(write(()=>requestPrepayUndo(d,user,b.input)),201);
+      case 'decidePrepayUndo': return json(write(()=>decidePrepayUndo(d,user,b.input)));
+      case 'saveInvoice': return json(write(()=>v2SaveInvoice(d,user,b.input)));
       case 'extract': {
         const input=parse(Input.extract,b.input);
         if (!projects(d,user).some(p=>p.id===input.projectId&&['site','employee'].includes(p.role))) return json({error:'DENIED'},403);

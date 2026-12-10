@@ -1,6 +1,7 @@
-import {chromium} from 'playwright';import bin from '@sparticuz/chromium';import assert from 'node:assert/strict';import {DatabaseSync,backup} from 'node:sqlite';import {migrateEditableItems,rollbackEditableItems} from '../lib/v2-items-migration.mjs';import {spawn} from 'node:child_process';import {mkdtempSync,mkdirSync,writeFileSync,cpSync,readFileSync} from 'node:fs';import {tmpdir} from 'node:os';import {extractCandidate} from '../lib/v2-extract.mjs';import {postEntry} from '../lib/ledger.mjs';
+import {chromium} from 'playwright';import bin from '@sparticuz/chromium';import assert from 'node:assert/strict';import {DatabaseSync,backup} from 'node:sqlite';import {migrateEditableItems,rollbackEditableItems} from '../lib/v2-items-migration.mjs';import {spawn} from 'node:child_process';import {mkdtempSync,mkdirSync,writeFileSync,cpSync,readFileSync} from 'node:fs';import {tmpdir} from 'node:os';import {extractCandidate} from '../lib/v2-extract.mjs';import {postEntry} from '../lib/ledger.mjs';import {assertControl} from '../lib/v2-control.mjs';
 const dir=mkdtempSync(tmpdir()+'/h5-audit-'),file=dir+'/local.db',url='http://127.0.0.1:3618';
-let svc=spawn(process.execPath,['node_modules/next/dist/bin/next','start','-H','127.0.0.1','-p','3618'],{env:{...process.env,JIZHANG_DB:file,JIZHANG_V2_ENABLED:'1',JIZHANG_V2_ATTACHMENT_DIR:dir+'/attachment'},stdio:'ignore'});
+process.env.JIZHANG_V2_CONTROL_DB=dir+'/control/revision.sqlite';
+let svc=spawn(process.execPath,['node_modules/next/dist/bin/next','start','-H','127.0.0.1','-p','3618'],{env:{...process.env,JIZHANG_DB:file,JIZHANG_V2_ENABLED:'1',JIZHANG_V2_ATTACHMENT_DIR:dir+'/attachment',JIZHANG_V2_CONTROL_DB:process.env.JIZHANG_V2_CONTROL_DB},stdio:'ignore'});
 const artifactDir=process.argv[2]||dir;mkdirSync(artifactDir,{recursive:true});let browser;try{
 for(let i=0;i<80;i++){try{if((await fetch(url+'/api/auth')).ok)break}catch{}await new Promise(r=>setTimeout(r,250))}
 browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE||await bin.executablePath(),args:bin.args});
@@ -144,6 +145,7 @@ await sameDraftPage.getByRole('button',{name:'确认全部明细'}).click();
 await sameDraftPage.getByRole('button',{name:'生成草稿'}).click();
 await sameDraftPage.getByTestId('v2-draft-status').waitFor();
 const sameId=Number((await sameDraftPage.getByTestId('v2-draft-status').innerText()).match(/#(\d+)/)[1]);
+const staleSnapshot=dir+'/stale-snapshot.db';await backup(db,staleSnapshot);
 await sameDraftPage.getByLabel('原话证据').fill('一块水表88元');
 sameDraftPage.once('dialog',d=>d.accept());
 const sameExtract=sameDraftPage.waitForResponse(r=>r.url()===url+'/api/v2'&&r.request().postDataJSON()?.action==='extract');
@@ -156,6 +158,14 @@ const sameRow=db.prepare('SELECT id,source_text,candidate_json FROM v2_draft WHE
 assert.equal(sameRow.source_text,'一块水表88元');assert.equal(JSON.parse(sameRow.candidate_json).items,undefined);
 assert.equal(JSON.parse(sameRow.candidate_json).costCent,8800);
 assert.equal(db.prepare('SELECT count(*) n FROM v2_source_revision WHERE draft_id=?').get(sameId).n,1);
+const staleDb=new DatabaseSync(staleSnapshot);assert.throws(()=>assertControl(staleDb),{code:'RECOVERY_REQUIRED'});staleDb.close();
+const staleUrl='http://127.0.0.1:3619';const staleSvc=spawn(process.execPath,
+  ['node_modules/next/dist/bin/next','start','-H','127.0.0.1','-p','3619'],
+  {env:{...process.env,JIZHANG_DB:staleSnapshot,JIZHANG_V2_ENABLED:'1',JIZHANG_V2_ATTACHMENT_DIR:dir+'/attachment'},stdio:'ignore'});
+let staleHttpStatus;try {for(let i=0;i<80;i++){try{if((await fetch(staleUrl+'/api/auth')).ok)break}catch{}await new Promise(r=>setTimeout(r,250))}
+  const oldHttp=await site.request.get(staleUrl+'/api/v2?resource=projects');
+  staleHttpStatus=oldHttp.status();assert.equal(staleHttpStatus,409);assert.equal((await oldHttp.json()).error,'RECOVERY_REQUIRED');
+}finally{staleSvc.kill();await new Promise(resolve=>staleSvc.once('exit',resolve))}
 await sameDraftPage.reload();await sameDraftPage.getByRole('button',{name:'打开我的草稿'}).click();
 await sameDraftPage.getByRole('button',{name:new RegExp('#'+sameId+' ')}).click();
 await sameDraftPage.waitForFunction(()=>document.querySelector('input[aria-label="品名"]')?.value==='水表');
@@ -377,7 +387,7 @@ restored.close();migrationDb.close();
 // Restart the normal HTTP entry on the post-rollback database; do not replace it with an old snapshot.
 svc.kill();await new Promise(resolve=>svc.once('exit',resolve));
 svc=spawn(process.execPath,['node_modules/next/dist/bin/next','start','-H','127.0.0.1','-p','3618'],
-  {env:{...process.env,JIZHANG_DB:file,JIZHANG_V2_ENABLED:'1',JIZHANG_V2_ATTACHMENT_DIR:dir+'/attachment'},stdio:'ignore'});
+  {env:{...process.env,JIZHANG_DB:file,JIZHANG_V2_ENABLED:'1',JIZHANG_V2_ATTACHMENT_DIR:dir+'/attachment',JIZHANG_V2_CONTROL_DB:process.env.JIZHANG_V2_CONTROL_DB},stdio:'ignore'});
 for(let i=0;i<80;i++){try{if((await fetch(url+'/api/auth')).ok)break}catch{}await new Promise(r=>setTimeout(r,250))}
 const afterRestart=await v(fin,'query',{projectId:ids[0],metric:'items',item:'胶带'});
 assert(afterRestart.items.length>=2);
@@ -402,7 +412,8 @@ writeFileSync(artifactDir+'/result.json',JSON.stringify({synthetic:true,viewport
   replacement:{draftId:waterDraft.draftId,item:'水表',costCent:8800},
   textRepair:{joinedMaterial:{costCent:joinedExtraction.candidate.costCent,items:joinedExtraction.candidate.items.length,
       rejectedCreateStatus:rejectedJoined.status(),rejectedEditStatus:bypassEdit.status(),formalEventDelta:0},
-    sameDraft:{draftId:sameId,revision:2,item:'水表',costCent:8800,priorSourceRevisions:1},
+    sameDraft:{draftId:sameId,revision:2,item:'水表',costCent:8800,priorSourceRevisions:1,
+      stalePhysicalSnapshotStatus:staleHttpStatus},
     query:{unknownStatus:unknown.status,unknownItem:unknown.item,ambiguousSpendStatus:ambiguousSpend.status,
       wrongProjectStatus:wrongProject.status,lastMonthStatus:lastMonth.status,settlementStatus:referenceOnly.status}},
   partialPayment:{businessNo:pr.businessNo,documentPaidCent:2000,itemPaidCent:null,payableCent:5500},
