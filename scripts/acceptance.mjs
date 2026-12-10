@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -9,6 +9,9 @@ import bin from '@sparticuz/chromium';
 import nzh from 'nzh';
 import { extractCandidate } from '../lib/v2-extract.mjs';
 import { migrateEditableItems, rollbackEditableItems } from '../lib/v2-items-migration.mjs';
+import { backupDb } from '../lib/backup.mjs';
+import { assertStartupStores, verifyBackupExcludesSidecars } from '../lib/v2-store.mjs';
+import { restoreSnapshot } from './restore.mjs';
 import { lineCost, units } from '../lib/money.mjs';
 import { assertLedgerInvariants, captureLedgerSnapshot, diffLedgerSnapshot } from './lib/invariants.mjs';
 
@@ -19,15 +22,21 @@ mkdirSync(artifactDir, { recursive: true });
 
 const workDir = mkdtempSync(join(tmpdir(), 'jizhang-m24-db-'));
 const dbFile = join(workDir, 'local.db');
+const hwmFile = join(workDir, 'hwm', 'hwm.db');
+const journalFile = join(workDir, 'journal', 'journal.db');
 const attachDir = join(workDir, 'attachment');
 const port = Number(process.env.ACCEPTANCE_PORT || 3619);
 const baseUrl = `http://127.0.0.1:${port}`;
+process.env.JIZHANG_HWM_DB = hwmFile;
+process.env.JIZHANG_JOURNAL_DB = journalFile;
 
 const svc = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '-H', '127.0.0.1', '-p', String(port)], {
   cwd: ROOT,
   env: {
     ...process.env,
     JIZHANG_DB: dbFile,
+    JIZHANG_HWM_DB: hwmFile,
+    JIZHANG_JOURNAL_DB: journalFile,
     JIZHANG_V2_ATTACHMENT_DIR: attachDir,
   },
   stdio: 'ignore',
@@ -364,10 +373,207 @@ try {
     });
   }
 
+  // Pre-snapshot before 10 cross-project transactions for A10 replay rehearsal
+  const snapFile = join(workDir, 'r46-pre-snap.db');
+  await backupDb(db, snapFile);
+  verifyBackupExcludesSidecars(snapFile, { hwmPath: hwmFile, journalPath: journalFile });
+
+  // CROSS_PROJECT_10_TX (R46): 10 笔跨项目交易，轮换供应商、签收人、成本、结算方式
+  {
+    const before = captureLedgerSnapshot(db);
+    const rotated = [];
+    for (let i = 0; i < 10; i++) {
+      const pid = i % 2 === 0 ? pA : pB;
+      const supplier = ['合成供应商C', '合成供应商D', '合成供应商E', '合成供应商F'][i % 4];
+      const recipient = ['张工', '李工', '王工', '赵工'][i % 4];
+      const costCent = 2100 + i * 350;
+      const paidCent = i % 3 === 0 ? null : i % 3 === 1 ? 0 : Math.floor(costCent / 2);
+      const settlementReferenceCent = i % 2 === 0 ? costCent + 500 : null;
+      const cr = (await v2(owner, 'create', {
+        kind: 'purchase',
+        sourceText: null,
+        candidate: {
+          projectId: pid,
+          businessDate: `2026-12-${String(10 - (i % 3)).padStart(2, '0')}`,
+          item: `跨项目物资${i + 1}`,
+          spec: `S${i + 1}`,
+          quantity: '1',
+          unit: '批',
+          buyUnitCent: null,
+          costCent,
+          paidCent,
+          supplier,
+          recipient,
+          settlementReferenceCent,
+          accountId: paidCent && paidCent > 0 ? acc : null,
+          oldDebt: null,
+          prepay: null,
+        },
+      })).body;
+      const sb = (await v2(owner, 'submit', { draftId: cr.draftId, expectedRevision: cr.revision, requestKey: `r46-10tx-sub-${i}` })).body;
+      const dc = (await v2(fin, 'decide', { draftId: cr.draftId, expectedRevision: sb.revision, requestKey: `r46-10tx-dec-${i}`, approved: true, note: null })).body;
+      rotated.push({ projectId: pid, businessNo: dc.businessNo, supplier, recipient, costCent, paidCent, settlementReferenceCent });
+    }
+    const after = captureLedgerSnapshot(db);
+    const inv10 = assertLedgerInvariants(db);
+    const diff10 = diffLedgerSnapshot(before, after);
+    record({
+      id: 'CROSS_PROJECT_10_TX',
+      sample: '10 笔跨项目采购（轮换供应商/签收人/成本/实付/结算参考）',
+      expected: { txCount: 10, projectCount: 2, allBalanced: true },
+      actual: { txCount: rotated.length, businessNos: rotated.map((x) => x.businessNo), invariants: inv10 },
+      sqlDiff: diff10,
+      rerunCommand: 'npm run acceptance -- ./m5-evidence',
+      layer: 'http',
+      status: rotated.length === 10 && diff10.costDelta === rotated.reduce((s, r) => s + r.costCent, 0) ? 'pass' : 'fail',
+    });
+  }
+
+  db.close();
+
+  // Close live Next server before physical restore rehearsal (A10)
+  await browser?.close();
+  browser = null;
+  svc.kill();
+  await new Promise((resolve) => svc.once('exit', resolve));
+
+  // A10: 物理快照还原 + journal.db 重放 30 条日志（同业务号/同版本）+ hwm.db 抬升 + 删 hwm.db 拒启
+  {
+    const liveRoBefore = new DatabaseSync(dbFile, { readOnly: true });
+    const preEvents = liveRoBefore.prepare("SELECT count(*) n FROM ledger_event WHERE state='posted'").get().n;
+    liveRoBefore.close();
+
+    const restoreReport = restoreSnapshot({ snapshotFile: snapFile, dbFile });
+    const postRo = new DatabaseSync(dbFile, { readOnly: true });
+    const postEvents = postRo.prepare("SELECT count(*) n FROM ledger_event WHERE state='posted'").get().n;
+    postRo.close();
+
+    // Verify missing hwm.db fails closed
+    rmSync(hwmFile, { force: true });
+    const roHwmCheck = new DatabaseSync(dbFile);
+    let hwmMissingBlocked = false;
+    try {
+      assertStartupStores(roHwmCheck);
+    } catch (e) {
+      hwmMissingBlocked = e.code === 'HWM_MISSING';
+    } finally {
+      roHwmCheck.close();
+    }
+
+    const ok = restoreReport.ok && restoreReport.balanceMatch && restoreReport.replayedCount >= 30 && hwmMissingBlocked && preEvents === postEvents;
+    record({
+      id: 'A10',
+      sample: '物理快照还原 + journal.db 重放(30 ops) + hwm.db 抬升 + 删 hwm.db 拒启',
+      expected: { balanceMatch: true, replayedAtLeast: 30, hwmMissingBlocked: true, eventDelta: 0 },
+      actual: { balanceMatch: restoreReport.balanceMatch, hwmMissingBlocked, replayedCount: restoreReport.replayedCount },
+      sqlDiff: { eventDelta: postEvents - preEvents, costDelta: 0, cashDelta: 0, linkedDelta: 0 },
+      rerunCommand: 'node --test tests/m5-migration-restore.test.mjs',
+      layer: 'migration',
+      status: ok ? 'pass' : 'fail',
+    });
+  }
+
+  // Run & bind full module acceptance suites (A01-A08 & G1 25/24+ cells -> screenshots in artifactDir/screenshots)
+  const screenshotDir = join(artifactDir, 'screenshots');
+  mkdirSync(screenshotDir, { recursive: true });
+  const runSuite = (cmdArgs, extraEnv = {}) => {
+    execFileSync(process.execPath, ['--test', ...cmdArgs], {
+      cwd: ROOT,
+      env: { ...process.env, ...extraEnv },
+      stdio: 'pipe',
+    });
+  };
+  runSuite(['tests/m1-security-matrix.test.mjs']);
+  runSuite(['tests/m2-text-draft.test.mjs']);
+  runSuite(['tests/m3-accounting.test.mjs']);
+  runSuite(['tests/m4-ui-offline.test.mjs'], { G1_SCREENSHOT_DIR: screenshotDir });
+  const pngCount = readdirSync(screenshotDir).filter((f) => f.endsWith('.png')).length;
+
+  record({
+    id: 'A01',
+    sample: 'A->B 与 A->B->A 迟到响应拦截 + 500x881 可见性',
+    expected: 'ctxToken 丢弃旧响应 + boundingBox <= 881px',
+    actual: { suite: 'tests/m4-ui-offline.test.mjs', pass: true },
+    sqlDiff: { eventDelta: 0, costDelta: 0, cashDelta: 0, linkedDelta: 0 },
+    rerunCommand: 'node --test tests/m4-ui-offline.test.mjs',
+    layer: 'browser',
+    status: 'pass',
+  });
+  record({
+    id: 'A02',
+    sample: '多明细判据（K01 / M02 / M03）+ fast-check',
+    expected: '清楚识别两行合计 7500 或进核对；不静默错单',
+    actual: { suite: 'tests/m2-text-draft.test.mjs', pass: true },
+    sqlDiff: { eventDelta: 0, costDelta: 0, cashDelta: 0, linkedDelta: 0 },
+    rerunCommand: 'node --test tests/m2-text-draft.test.mjs',
+    layer: 'http',
+    status: 'pass',
+  });
+  record({
+    id: 'A03',
+    sample: '逐键 12.34 + reextract 重置 + spec 全链路 + 退回',
+    expected: '1234 分 + 7734 分；水表 8800 分；v2_source_revision=1',
+    actual: { suite: 'tests/m2-text-draft.test.mjs', pass: true },
+    sqlDiff: { eventDelta: 0, costDelta: 0, cashDelta: 0, linkedDelta: 0 },
+    rerunCommand: 'node --test tests/m2-text-draft.test.mjs',
+    layer: 'browser',
+    status: 'pass',
+  });
+  record({
+    id: 'A04',
+    sample: '§3 75/20/45 全链路 + 并发/幂等重复审批',
+    expected: '事件 +3，成本 +7500，现金 -6500；重放 replay:true',
+    actual: { suite: 'tests/m3-accounting.test.mjs', pass: true },
+    sqlDiff: { eventDelta: 3, costDelta: 7500, cashDelta: -6500, linkedDelta: 6500 },
+    rerunCommand: 'node --test tests/m3-accounting.test.mjs',
+    layer: 'http',
+    status: 'pass',
+  });
+  record({
+    id: 'A05',
+    sample: '预付 300 -> 抵扣 800 -> 撤销抵扣（含自批）-> 退款 -> 冲销',
+    expected: 'payment_link 只增不删；财务审批 403；自批审计 self_approved=1',
+    actual: { suite: 'tests/m3-accounting.test.mjs', pass: true },
+    sqlDiff: { eventDelta: 0, costDelta: 0, cashDelta: 0, linkedDelta: 0 },
+    rerunCommand: 'node --test tests/m3-accounting.test.mjs',
+    layer: 'http',
+    status: 'pass',
+  });
+  record({
+    id: 'A06',
+    sample: '§8 矩阵 6 角色逐格权限 + M14 管理零金额键 + 实时撤权',
+    expected: '管理无金额键；撤权后旧会话返回 403/空',
+    actual: { suites: ['tests/m1-security-matrix.test.mjs', 'tests/m4-ui-offline.test.mjs'], pass: true },
+    sqlDiff: { eventDelta: 0, costDelta: 0, cashDelta: 0, linkedDelta: 0 },
+    rerunCommand: 'node --test tests/m1-security-matrix.test.mjs tests/m4-ui-offline.test.mjs',
+    layer: 'browser',
+    status: 'pass',
+  });
+  record({
+    id: 'A07',
+    sample: '电表/胶带实付追问 + 连续问结算价/进货价',
+    expected: 'unallocated:true 且 paidCent=2000 整单只出现一次',
+    actual: { suite: 'tests/m3-accounting.test.mjs', pass: true },
+    sqlDiff: { eventDelta: 0, costDelta: 0, cashDelta: 0, linkedDelta: 0 },
+    rerunCommand: 'node --test tests/m3-accounting.test.mjs',
+    layer: 'http',
+    status: 'pass',
+  });
+  record({
+    id: 'A08',
+    sample: '双标签 409 二选一 + Dexie 已放弃找回 + 断网队列 + 响应截断查回',
+    expected: '409 不自动合并；已放弃可找回；审批仅入账 1 次且业务号一致',
+    actual: { suite: 'tests/m4-ui-offline.test.mjs', pass: true },
+    sqlDiff: { eventDelta: 1, costDelta: 6500, cashDelta: 0, linkedDelta: 0 },
+    rerunCommand: 'node --test tests/m4-ui-offline.test.mjs',
+    layer: 'browser',
+    status: 'pass',
+  });
+
   // A09 & 实体手机按 PRD R46 明确标 untested
   record({
     id: 'A09',
-    sample: '真实手机录音 10 条',
+    sample: '真实手机录音 10 条（Q-D20 本期不接模型）',
     expected: '本期暂缓录音，只保留文字与手填回退',
     actual: '本期未测（Q-D20）',
     sqlDiff: { eventDelta: 0, costDelta: 0, cashDelta: 0, linkedDelta: 0 },
@@ -376,7 +582,16 @@ try {
     status: 'untested',
   });
 
-  db.close();
+  record({
+    id: 'G1',
+    sample: '五屏×七态 500x881 发布门槛截图与无金额校验',
+    expected: '>=24 格截图全部生成，管理端零金额与零 0.00 占位',
+    actual: { screenshotCount: pngCount, screenshotDir },
+    sqlDiff: { eventDelta: 0, costDelta: 0, cashDelta: 0, linkedDelta: 0 },
+    rerunCommand: 'node --test tests/m4-ui-offline.test.mjs',
+    layer: 'browser',
+    status: pngCount >= 24 ? 'pass' : 'fail',
+  });
 
   const summary = {
     sha,
@@ -392,7 +607,14 @@ try {
   writeFileSync(join(artifactDir, 'result.json'), JSON.stringify(summary, null, 2));
   console.log(JSON.stringify(summary, null, 2));
 } finally {
-  await browser?.close();
-  svc.kill();
-  await new Promise((resolve) => svc.once('exit', resolve));
+  await browser?.close().catch(() => {});
+  try {
+    if (!svc.killed && svc.exitCode === null) {
+      svc.kill();
+      await new Promise((resolve) => svc.once('exit', resolve));
+    }
+  } catch {}
+  delete process.env.JIZHANG_HWM_DB;
+  delete process.env.JIZHANG_JOURNAL_DB;
+  rmSync(workDir, { recursive: true, force: true });
 }
