@@ -7,7 +7,10 @@
     "build": "next build",
     "start": "next start -p 3300",
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "test:regression": "node --test tests/regression/*.test.mjs",
+    "ci:gate": "node scripts/ci-gate.mjs",
+    "acceptance": "node scripts/acceptance.mjs"
   },
   "dependencies": {
     "@casl/ability": "6.8.4",
