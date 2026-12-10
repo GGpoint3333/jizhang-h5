@@ -40,6 +40,10 @@ const beforeJoined=db.prepare("SELECT count(*) n FROM ledger_event WHERE state='
 const rejectedJoined=await site.request.post(url+'/api/v2',{data:{action:'create',input:{kind:'purchase',candidate:wrongCandidate,sourceText:joinedText}}});
 assert.equal(rejectedJoined.status(),400);assert.equal((await rejectedJoined.json()).error,'MULTI_ITEM_REQUIRES_REVIEW');
 assert.equal(db.prepare("SELECT count(*) n FROM ledger_event WHERE state='posted'").get().n,beforeJoined);
+const wrongAmount=await site.request.post(url+'/api/v2',{data:{action:'create',input:{kind:'purchase',
+  candidate:{...wrongCandidate,item:'水表'},sourceText:'买水表1块88元'}}});
+assert.equal(wrongAmount.status(),400);assert.equal((await wrongAmount.json()).error,'SOURCE_AMOUNT_REVIEW');
+assert.equal(db.prepare("SELECT count(*) n FROM ledger_event WHERE state='posted'").get().n,beforeJoined);
 console.log('joined material server-side missing-line rejection, zero formal posting passed');
 // Synthetic unposted document makes event ID differ from document ID; the linkage assertion cannot pass via coincidental equal counters.
 const gapDb=new DatabaseSync(file);gapDb.prepare('INSERT INTO business_doc(project_id,recorder,business_no,description) VALUES(?,?,?,?)')
@@ -109,6 +113,7 @@ assert.equal(await lineCostInput.inputValue(),'12.34');
 await lineCostInput.blur();await editPage.getByText('明细成本合计：77.34 元').waitFor();
 await lineCostInput.fill('12.345');assert.equal(await editPage.getByRole('button',{name:'生成草稿'}).isEnabled(),false);
 await lineCostInput.fill('12.34');await lineCostInput.blur();
+await editPage.getByLabel('金额纠错原因').fill('核对纸质票据后更正');
 await editPage.getByRole('button',{name:'确认全部明细'}).click();
 await editPage.getByRole('button',{name:'生成草稿'}).click();
 await editPage.getByTestId('v2-draft-status').waitFor();
@@ -413,7 +418,8 @@ writeFileSync(artifactDir+'/result.json',JSON.stringify({synthetic:true,viewport
   keyboard:{businessNo:editedReceipt.businessNo,lineCent:1234,totalCent:7734},
   replacement:{draftId:waterDraft.draftId,item:'水表',costCent:8800},
   textRepair:{joinedMaterial:{costCent:joinedExtraction.candidate.costCent,items:joinedExtraction.candidate.items.length,
-      rejectedCreateStatus:rejectedJoined.status(),rejectedEditStatus:bypassEdit.status(),formalEventDelta:0},
+      rejectedCreateStatus:rejectedJoined.status(),rejectedEditStatus:bypassEdit.status(),
+      rejectedAmountStatus:wrongAmount.status(),formalEventDelta:0},
     sameDraft:{draftId:sameId,revision:2,item:'水表',costCent:8800,priorSourceRevisions:1,
       stalePhysicalSnapshotStatus:staleHttpStatus},
     query:{unknownStatus:unknown.status,unknownItem:unknown.item,ambiguousSpendStatus:ambiguousSpend.status,

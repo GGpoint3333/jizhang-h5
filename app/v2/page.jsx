@@ -172,6 +172,9 @@ export default function V2Page() {
       {role==='employee'&&<select aria-label="业务类型" value={kind} onChange={(e)=>setKind(e.target.value)}><option value="reimbursement">本人报销</option></select>}
       <textarea aria-label="原话证据" placeholder="可填原话或转写文本，保留供本人核对" value={sourceText}
         readOnly={!!draft&&!['editing','returned'].includes(draft.status)} onChange={(e)=>setSourceText(e.target.value)} style={control}/>
+      {sourceText&&<label>与原文明示金额不同时的纠错原因（仅确需改价时填写）
+        <input aria-label="金额纠错原因" style={control} value={candidate.sourceCorrectionReason||''}
+          onChange={e=>set('sourceCorrectionReason',e.target.value||undefined)} /></label>}
       {draft&&['editing','returned'].includes(draft.status)&&<p>修改原话并重新提取后保存，会生成新版本；旧原话仍保留在修订记录。</p>}
       {draft&&<button type="button" onClick={()=>{extractSeq.current++;setDraft(null);setCandidate(blank(projectId));setSourceText('');setQuestion(null);setLineTexts({});setMoneyInput({cost:'',paid:'',unit:'',settle:'',old:'',prepay:''})}}>新建另一笔</button>}
       <button type="button" onClick={record} disabled={mic==='requesting'||mic==='transcribing'}>{mic==='recording'?'停止录音并转写':mic==='transcribing'?'正在本机转写…':'录音一段（本机转写）'}</button>
