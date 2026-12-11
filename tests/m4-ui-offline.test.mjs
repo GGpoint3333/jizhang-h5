@@ -330,7 +330,7 @@ test('A08 + M17 + M20 Browser E2E: 双标签 409 版本冲突二选一 + Dexie �
 
   // Submit from tab2
   await tab2.getByRole('button', { name: '提交财务审批' }).click();
-  await tab2.waitForFunction(() => document.querySelector('[data-testid="v2-draft-status"]')?.textContent?.includes('pending'));
+  await tab2.waitForFunction(() => document.querySelector('[data-testid="v2-draft-status"]')?.textContent?.includes('待审批'));
   await tab2.close();
 
   // 3) Finance approves via UI with response aborted mid-flight -> retry/lookup receipt by requestKey -> exact same businessNo & 1 ledger post!
@@ -680,7 +680,7 @@ test('V4-NEW-2 + V4-NEW-7 + V4-NEW-8(2) Browser E2E: 屏3退款选源预付审�
   await finPg.getByLabel('登记说明').fill('V4屏3UI退款40元');
   await finPg.getByRole('button', { name: '提交登记（待老板审批）' }).click();
 
-  await finPg.locator('[data-testid="v2-adjustments"] article').filter({ hasText: 'refund · pending · 40.00 元' }).waitFor();
+  await finPg.locator('[data-testid="v2-adjustments"] article').filter({ hasText: '预付退款 · 待审批 · 40.00 元' }).waitFor();
   assert.equal(await finPg.locator('[data-testid="v2-error"]').count(), 0);
   await finPg.close();
 
@@ -689,10 +689,10 @@ test('V4-NEW-2 + V4-NEW-7 + V4-NEW-8(2) Browser E2E: 屏3退款选源预付审�
   await ownerPg.goto(`${baseUrl}/v2`);
   await ownerPg.getByRole('button', { name: '③ 待办' }).click();
   await ownerPg.getByRole('button', { name: '刷新待办' }).click();
-  const pendingRefundCard = ownerPg.locator('[data-testid="v2-adjustments"] article').filter({ hasText: 'refund · pending · 40.00 元' }).first();
+  const pendingRefundCard = ownerPg.locator('[data-testid="v2-adjustments"] article').filter({ hasText: '预付退款 · 待审批 · 40.00 元' }).first();
   await pendingRefundCard.waitFor();
   await pendingRefundCard.getByRole('button', { name: '批准调整' }).click();
-  await ownerPg.locator('[data-testid="v2-adjustments"] article').filter({ hasText: 'refund · approved · 40.00 元' }).first().waitFor();
+  await ownerPg.locator('[data-testid="v2-adjustments"] article').filter({ hasText: '预付退款 · 已过账 · 40.00 元' }).first().waitFor();
 
   // V4-NEW-8(2): 屏⑤附件关联业务号下拉含已批准预付业务号
   await ownerPg.getByRole('button', { name: '⑤ 查账' }).click();
@@ -725,7 +725,9 @@ test('V4-NEW-2 + V4-NEW-7 + V4-NEW-8(2) Browser E2E: 屏3退款选源预付审�
     await dialog.accept();
   });
   await sitePg.getByRole('button', { name: '提交财务审批' }).click();
-  await sitePg.waitForFunction(() => document.querySelector('[data-testid="v2-draft-status"]')?.textContent?.includes('pending'));
+  await sitePg.waitForFunction(() => document.querySelector('[data-testid="v2-draft-status"]')?.textContent?.includes('待审批'));
+  assert.equal(await sitePg.getByLabel('第 1 项品名').isDisabled(), true);
+  assert.equal(await sitePg.getByRole('button', { name: '新建另一笔' }).isEnabled(), true);
   await sitePg.close();
 
   const finAppPg = await finCtx.newPage();

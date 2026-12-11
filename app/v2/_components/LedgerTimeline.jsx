@@ -1,3 +1,4 @@
+import { adjustmentLabels } from '../../../lib/v2-labels.mjs';
 import { money } from '../../../lib/money.mjs';
 
 export const metricLabels = {
@@ -15,8 +16,8 @@ export function Amount({ cents }) {
 export default function LedgerTimeline({ facts, documents, cashRecords = [], maskAmounts, sortByAmount, onOpen }) {
   const rowsByNumber = (f) => f.businessNo;
   const showRow = (f) => {
-    const isCash = f.kind === 'income' || f.kind === 'refund';
-    const name = isCash ? (f.kind === 'refund' ? '预付退款' : '项目收款') : f.item;
+    const isCash = Boolean(f.kind);
+    const name = isCash ? (adjustmentLabels[f.kind] || '资金调整') : f.item;
     return (
       <article className="shark-line-row" key={`${f.businessNo}/${f.lineIndex ?? 0}`}>
         <span className="shark-cat-icon" aria-hidden="true">{name?.[0] || '料'}</span>

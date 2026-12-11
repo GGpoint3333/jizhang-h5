@@ -401,7 +401,7 @@ test('A05 + RG07 + RG08 + M11/M12/M15: 预付300 -> 抵扣800(payable 500) -> �
   await ownerAdjCard.getByRole('button', { name: '批准调整' }).click();
   await ownerPg.waitForFunction(() =>
     Array.from(document.querySelectorAll('[data-testid="v2-adjustments"] article')).some(
-      (el) => el.textContent?.includes('现场零星独立付款') && el.textContent?.includes('approved')
+      (el) => el.textContent?.includes('现场零星独立付款') && el.textContent?.includes('已过账')
     )
   );
   await ownerPg.close();

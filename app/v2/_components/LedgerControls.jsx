@@ -1,3 +1,4 @@
+import { adjustmentLabels } from '../../../lib/v2-labels.mjs';
 import { Amount } from './LedgerTimeline';
 
 export const ledgerKinds = { purchase: '采购', reimbursement: '报销', income: '项目收款', refund: '预付退款' };
@@ -44,7 +45,7 @@ export function LedgerDetail({ detail, busy, onClose, onReverse, maskAmounts }) 
   return (
     <section id="v2-ledger-detail" aria-label="单据详情" className="shark-card v2-ledger-detail" data-testid="v2-ledger-detail">
       <div className="shark-card-head"><h3>单据详情</h3><button type="button" className="ghost" onClick={onClose}>关闭详情</button></div>
-      <p>业务号 {detail.businessNo} · {detail.businessDate} · {ledgerKinds[detail.kind]}</p>
+      <p>业务号 {detail.businessNo} · {detail.businessDate} · {ledgerKinds[detail.kind] || adjustmentLabels[detail.kind] || '业务单据'}</p>
       {detail.supplier && <p>供应商/往来方：{detail.supplier}</p>}
       {detail.items.map((row) => (
         <p key={row.lineIndex}>{row.item}{row.spec && ` · ${row.spec}`} · {row.quantity}{row.unit}
@@ -52,7 +53,7 @@ export function LedgerDetail({ detail, busy, onClose, onReverse, maskAmounts }) 
           {!maskAmounts && 'costCent' in row && <> · 行成本 <Amount cents={row.costCent} /></>}
         </p>
       ))}
-      {!maskAmounts && 'amountCent' in detail && <p>本笔收款 <Amount cents={detail.amountCent} /></p>}
+      {!maskAmounts && 'amountCent' in detail && <p>现金变动 <Amount cents={detail.amountCent} /></p>}
       {!maskAmounts && 'paidCent' in detail && <p>本单实付 <Amount cents={detail.paidCent} /></p>}
       {!maskAmounts && detail.note && <p>备注：{detail.note}</p>}
       <p>附件</p>

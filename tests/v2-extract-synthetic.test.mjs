@@ -52,3 +52,16 @@ test('fixed-seed multi-item punctuation and cent conservation',()=>{
       assert.equal(r.candidate.items.reduce((n,line)=>n+line.costCent,0),r.candidate.costCent);
     }),{seed:20261209,numRuns:50});
 });
+
+test('计价单位不匹配或人数无计价口径时不推算总额', () => {
+  for (const input of ['采购人工3人每工日200元', '采购人工3人单价200元', '买电线3卷每米20元']) {
+    const result = extractCandidate(input, 1, '2026-12-11');
+    assert.equal(result.candidate.costCent, null, input);
+    assert.ok(result.question, input);
+  }
+  assert.equal(extractCandidate('买电线3卷每卷20元', 1, '2026-12-11').candidate.costCent, 6000);
+  const clean = extractCandidate('12月11日，合同A-123，买电线3卷共60元，供应商合成电材', 1, '2026-12-11');
+  assert.equal(clean.candidate.item, '电线');
+  assert.equal(clean.candidate.supplier, '合成电材');
+  assert.equal(clean.candidate.recipient, null);
+});
