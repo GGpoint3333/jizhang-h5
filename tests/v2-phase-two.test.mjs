@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { initSchema, openDb, tx } from '../lib/db.mjs';
 import { applyMigrations, bootstrapAdmin, createUser } from '../lib/auth.mjs';
 import { adminCreateAccount, adminCreateProject, adminLinkAccount } from '../lib/v2-admin.mjs';
@@ -11,6 +15,8 @@ import {
 } from '../lib/v2.mjs';
 import { extractCandidate } from '../lib/v2-extract.mjs';
 import { assertLedgerInvariants } from '../scripts/lib/invariants.mjs';
+import { backupDb } from '../lib/backup.mjs';
+import { rehearsePhase0 } from '../scripts/rehearse-v2-phase0.mjs';
 
 function fixture(t, legacy = false) {
   const db = openDb(':memory:');
@@ -85,6 +91,49 @@ test('031 保留旧调整单、退款绑定和触发器，并允许正向收款'
   assert.equal('amountCent' in managerRows[0], false);
   assert.equal('amountCent' in ledgerDetail(db, manager, { projectId, businessNo: receipt.businessNo }), false);
   assertLedgerInvariants(db);
+});
+
+test('031 离线演练核对三个项目并保留原快照，拒绝不完整输入', async (t) => {
+  const { db, admin, projects, accountId } = fixture(t, true);
+  const directory = mkdtempSync(join(tmpdir(), 'jizhang-031-test-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const snapshot = join(directory, 'snapshot.db');
+  for (const [index, projectId] of projects.entries()) {
+    requestAndApprove(db, admin, {
+      projectId, accountId, kind: 'prepay', amountCent: 2000 + index, payDate: businessDate,
+      reason: '合成迁移演练', requestKey: randomUUID(),
+    });
+    approveDraft(db, admin, projectId, accountId, { item: '合成材料', amount: 4000 + index, paid: 1000 });
+  }
+  await backupDb(db, snapshot);
+  const original = readFileSync(snapshot);
+  const result = rehearsePhase0({ snapshot, projectIds: projects });
+  assert.deepEqual(result, {
+    status: 'passed', migration: 31, reconciledProjects: 3,
+    checks: ['cost', 'cash', 'payable', 'prepayment', 'receivable'],
+  });
+  const cli = spawnSync(process.execPath, [
+    fileURLToPath(new URL('../scripts/rehearse-v2-phase0.mjs', import.meta.url)),
+    '--snapshot', snapshot, ...projects.flatMap((id) => ['--project', String(id)]),
+  ], { encoding: 'utf8' });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.deepEqual(JSON.parse(cli.stdout), result);
+  assert.deepEqual(readFileSync(snapshot), original);
+  assert.throws(() => rehearsePhase0({ snapshot, projectIds: [projects[0], projects[0], projects[1]] }), /distinct/);
+  assert.throws(() => rehearsePhase0({ snapshot, projectIds: [projects[0], projects[1], 999] }), /missing/);
+  writeFileSync(`${snapshot}-wal`, 'unexpected sidecar');
+  assert.throws(() => rehearsePhase0({ snapshot, projectIds: projects }), /sidecars/);
+  db.exec('PRAGMA foreign_keys = OFF');
+  db.prepare('INSERT INTO project_account(project_id, account_id) VALUES(?, ?)').run(999, accountId);
+  const broken = join(directory, 'invalid-foreign-key.db');
+  await backupDb(db, broken);
+  assert.throws(() => rehearsePhase0({ snapshot: broken, projectIds: projects }), /foreign_key_check failed/);
+  db.prepare('DELETE FROM project_account WHERE project_id=?').run(999);
+  db.exec('PRAGMA foreign_keys = ON');
+  applyMigrations(db);
+  const migrated = join(directory, 'already-migrated.db');
+  await backupDb(db, migrated);
+  assert.throws(() => rehearsePhase0({ snapshot: migrated, projectIds: projects }), /001 through 030/);
 });
 
 test('筛选、录入、疑似重复与整张已付采购单冲销沿用权限和账本不变量', (t) => {
