@@ -653,3 +653,92 @@ test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图�
   await finS5.unroute('**/api/v2');
   await finS5.close();
 });
+
+test('V4-NEW-2 + V4-NEW-7 + V4-NEW-8(2) Browser E2E: 屏3退款选源预付审批、多行整单结算与附件调整单下拉', async () => {
+  // 1) 登记一笔 150.00 元预付款（由老板自批生效）
+  const preRes = await v2(ownerCtx, 'requestAndApprove', {
+    kind: 'prepay', projectId: pA, amountCent: 15000, accountId: acc, payDate: '2026-12-10',
+    counterparty: '合成供应商G', reason: 'V4屏3退款测试预付', requestKey: 'v4-ui-prepay-src-1',
+  });
+  assert.equal(preRes.status, 200);
+  const srcCashLineId = preRes.body.cashLineIds[0];
+  const srcBizNo = preRes.body.businessNo;
+
+  // 2) V4-NEW-2: 财务在屏③切到退款登记，从下拉选中源预付单、填写 40.00 元并提交（不再报 BAD_INPUT）
+  const finPg = await finCtx.newPage();
+  await finPg.goto(`${baseUrl}/v2`);
+  await finPg.getByRole('button', { name: '③ 待办' }).click();
+  await finPg.getByLabel('登记类型').selectOption('refund');
+  const srcSelect = finPg.getByLabel('选择源预付款单');
+  await srcSelect.waitFor();
+  await srcSelect.locator(`option[value="${srcCashLineId}"]`).waitFor({ state: 'attached' });
+  await srcSelect.selectOption(String(srcCashLineId));
+  assert.equal(await finPg.getByLabel('往来方').inputValue(), '合成供应商G');
+  await finPg.getByLabel('调整单金额').fill('40.00');
+  await finPg.getByLabel('调整单金额').blur();
+  await finPg.getByLabel('登记账户').selectOption(String(acc));
+  await finPg.getByLabel('登记说明').fill('V4屏3UI退款40元');
+  await finPg.getByRole('button', { name: '提交登记（待老板审批）' }).click();
+
+  await finPg.locator('[data-testid="v2-adjustments"] article').filter({ hasText: 'refund · pending · 40.00 元' }).waitFor();
+  assert.equal(await finPg.locator('[data-testid="v2-error"]').count(), 0);
+  await finPg.close();
+
+  // 老板在屏③批准该笔退款，校验源预付余额扣减至 110.00 元
+  const ownerPg = await ownerCtx.newPage();
+  await ownerPg.goto(`${baseUrl}/v2`);
+  await ownerPg.getByRole('button', { name: '③ 待办' }).click();
+  await ownerPg.getByRole('button', { name: '刷新待办' }).click();
+  const pendingRefundCard = ownerPg.locator('[data-testid="v2-adjustments"] article').filter({ hasText: 'refund · pending · 40.00 元' }).first();
+  await pendingRefundCard.waitFor();
+  await pendingRefundCard.getByRole('button', { name: '批准调整' }).click();
+  await ownerPg.locator('[data-testid="v2-adjustments"] article').filter({ hasText: 'refund · approved · 40.00 元' }).first().waitFor();
+
+  // V4-NEW-8(2): 屏⑤附件关联业务号下拉含已批准预付业务号
+  await ownerPg.getByRole('button', { name: '⑤ 查账' }).click();
+  const attSelect = ownerPg.getByLabel('附件关联业务号');
+  await attSelect.waitFor();
+  const attOpts = await attSelect.locator('option').allInnerTexts();
+  assert.ok(attOpts.some((txt) => txt.includes(srcBizNo)), `Attachment dropdown should include approved prepay ${srcBizNo}`);
+  await ownerPg.close();
+
+  const db = new DatabaseSync(dbFile, { readOnly: true });
+  assert.equal(db.prepare('SELECT unapplied_cent FROM v_prepay_paid WHERE cash_line_id=?').get(srcCashLineId).unapplied_cent, 11000);
+  assertLedgerInvariants(db);
+  db.close();
+
+  // 3) V4-NEW-7: 屏②多行模式填写整单结算参考 600.00 元 -> 审批 -> 屏⑤查结算价展示 整单结算参考 600.00 元
+  const sitePg = await siteCtx.newPage();
+  await sitePg.goto(`${baseUrl}/v2`);
+  await sitePg.getByLabel('原话证据').fill('买电表1块65元，另买胶带2卷10元');
+  await sitePg.getByRole('button', { name: '从文字提取候选' }).click();
+  await sitePg.locator('[data-testid="v2-items"]').waitFor();
+  await sitePg.getByLabel('整单结算参考').fill('600.00');
+  await sitePg.getByLabel('整单结算参考').blur();
+  await sitePg.getByRole('button', { name: '确认全部明细' }).click();
+  await sitePg.getByRole('button', { name: '生成草稿' }).click();
+  await sitePg.locator('[data-testid="v2-draft-status"]').waitFor();
+  const draftTxt = await sitePg.locator('[data-testid="v2-draft-status"]').innerText();
+  const draftId = Number(draftTxt.match(/#(\d+)/)[1]);
+  await sitePg.getByRole('button', { name: '提交财务审批' }).click();
+  await sitePg.waitForFunction(() => document.querySelector('[data-testid="v2-draft-status"]')?.textContent?.includes('pending'));
+  await sitePg.close();
+
+  const finAppPg = await finCtx.newPage();
+  await finAppPg.goto(`${baseUrl}/v2`);
+  await finAppPg.getByRole('button', { name: '③ 待办' }).click();
+  await finAppPg.getByRole('button', { name: '刷新待办' }).click();
+  const card = finAppPg.locator('[data-testid="v2-pending"] article').filter({ hasText: `#${draftId}` });
+  await card.waitFor();
+  await card.getByRole('button', { name: '审批过账' }).click();
+  await card.waitFor({ state: 'detached' });
+
+  await finAppPg.getByRole('button', { name: '⑤ 查账' }).click();
+  await finAppPg.getByRole('button', { name: '查询当前项目' }).click();
+  await finAppPg.locator('[data-testid="v2-query"]').filter({ hasText: '整单结算参考 600.00 元' }).waitFor();
+  await finAppPg.getByLabel('查账问题').fill('胶带结算价是多少');
+  await finAppPg.getByRole('button', { name: '提问查账' }).click();
+  await finAppPg.locator('[data-testid="v2-query-answer"]').filter({ hasText: '整单结算参考 600.00 元' }).waitFor();
+  await finAppPg.close();
+});
+

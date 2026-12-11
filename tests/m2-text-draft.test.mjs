@@ -77,6 +77,24 @@ test('M03 / Q-D14: “一块钱/电表一块”标歧义或正确规整，“买
   assert.equal(dnMulti.candidate.items[1].quantity, '3');
   assert.equal(dnMulti.candidate.costCent, 15000);
 
+  // V4-NEW-3: 小数型号及通用工程型号紧邻中文数词不粘连、精确提取 spec 与数量
+  for (const [text, item, spec, qty, unit, costCent] of [
+    ['买电线ZR-BV2.5两卷每卷100元', '电线', 'ZR-BV2.5', '2', '卷', 20000],
+    ['买电线BV4两卷每卷100元', '电线', 'BV4', '2', '卷', 20000],
+    ['买钢筋HRB400两吨每吨4000元', '钢筋', 'HRB400', '2', '吨', 800000],
+    ['买螺栓M12一百个每个2元', '螺栓', 'M12', '100', '个', 20000],
+    ['买空开DZ47十个每个20元', '空开', 'DZ47', '10', '个', 20000],
+    ['买电缆YJV22十米每米50元', '电缆', 'YJV22', '10', '米', 50000],
+  ]) {
+    const out = extractCandidate(text, 1, '2026-12-10');
+    assert.equal(out.candidate.item, item, `${text} item`);
+    assert.equal(out.candidate.spec, spec, `${text} spec`);
+    assert.equal(out.candidate.quantity, qty, `${text} qty`);
+    assert.equal(out.candidate.unit, unit, `${text} unit`);
+    assert.equal(out.candidate.costCent, costCent, `${text} costCent`);
+    assert.equal(out.question, null, `${text} question`);
+  }
+
   // NEW-9: 单行单价与共N元冲突提示双金额
   const conflictOut = extractCandidate('买电表2块每块30元共65元', 1, '2026-12-10');
   assert.equal(conflictOut.candidate.costCent, null);
@@ -92,7 +110,6 @@ test('M03 / Q-D14: “一块钱/电表一块”标歧义或正确规整，“买
   const ambigExtract = extractCandidate('一块钱的水表', 1, '2026-12-10');
   assert.equal(ambigExtract.candidate.costCent, null);
   assert.equal(ambigExtract.question?.field, 'items');
-  await recordAcceptanceSqlDiff('A02', { eventDelta: 0, costDelta: 0, cashDelta: 0, linkedDelta: 0 });
 });
 
 // ---------------- M02: 多行抽取 fast-check 属性测试 ----------------
@@ -316,6 +333,27 @@ test('M06 HTTP: spec 落库 item_line.spec、退回原因落库与再编辑、re
   assert.equal(revRow.return_reason, '请补充管道壁厚规格');
   assert.equal(hist.c, 1);
 
+  // V4-NEW-6: computeSourceDiffs on untouched DN20 returns manualEdited=false; editing costCent returns manualEdited=true
+  const dnSrc = '买水管DN20两根60元';
+  const dnCand = { ...extractCandidate(dnSrc, projectId, '2026-12-10').candidate, projectId, businessDate: '2026-12-10' };
+  const dnDraft = await v2(siteCtx, 'create', { kind: 'purchase', candidate: dnCand, sourceText: dnSrc });
+  assert.equal(dnDraft.status, 201);
+  const dnRead = await (await siteCtx.request.get(`${baseUrl}/api/v2?resource=draft&id=${dnDraft.body.draftId}`)).json();
+  assert.equal(dnRead.manualEdited, false, 'Untouched DN20 must not flag manualEdited');
+  assert.deepEqual(dnRead.manualDiffs, []);
+
+  const costEditSrc = '买电表1块65元';
+  const costEditCand = { ...extractCandidate(costEditSrc, projectId, '2026-12-10').candidate, projectId, businessDate: '2026-12-10' };
+  const costDraft = await v2(siteCtx, 'create', { kind: 'purchase', candidate: costEditCand, sourceText: costEditSrc });
+  const costEd = await v2(siteCtx, 'edit', {
+    draftId: costDraft.body.draftId,
+    expectedRevision: costDraft.body.revision,
+    candidate: { ...costEditCand, costCent: 99000, buyUnitCent: null },
+  });
+  assert.equal(costEd.status, 200);
+  assert.equal(costEd.body.manualEdited, true, 'Cost change must flag manualEdited');
+  assert.ok(costEd.body.manualDiffs.some((d) => d.field === 'costCent' && d.from === 6500 && d.to === 99000));
+
   // Trigger guard: SQLite rejects decreasing revision directly
   db.close();
   const rwDb = new DatabaseSync(dbFile);
@@ -325,6 +363,10 @@ test('M06 HTTP: spec 落库 item_line.spec、退回原因落库与再编辑、re
 });
 
 test('A02 Browser E2E: 多行文字提取“买电表1块65元，另买胶带2卷10元” -> 提审 -> 审批过账 SQL sum=7500', async () => {
+  const dbBeforeA02 = new DatabaseSync(dbFile, { readOnly: true });
+  const snapBeforeA02 = captureLedgerSnapshot(dbBeforeA02);
+  dbBeforeA02.close();
+
   const sitePage = await siteCtx.newPage();
   await sitePage.goto(`${baseUrl}/v2`);
   await sitePage.getByLabel('原话证据').fill('买电表1块65元，另买胶带2卷10元');
@@ -368,6 +410,7 @@ test('A02 Browser E2E: 多行文字提取“买电表1块65元，另买胶带2�
   assert.equal(lines.length, 2);
   assert.equal(lines.reduce((s, r) => s + r.line_cost_cent, 0), 7500);
   assertLedgerInvariants(db);
+  await recordAcceptanceSqlDiff('A02', snapBeforeA02, captureLedgerSnapshot(db));
   db.close();
 });
 

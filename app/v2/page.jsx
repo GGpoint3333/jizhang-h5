@@ -81,7 +81,7 @@ export default function V2Page() {
   const [documents, setDocuments] = useState([]);
   const [prepayUndoPending, setPrepayUndoPending] = useState([]);
   const [adjustments, setAdjustments] = useState([]);
-  const [adjForm, setAdjForm] = useState({ kind: 'prepay', amountCent: null, accountId: 0, payDate: localToday(), counterparty: '', reason: '' });
+  const [adjForm, setAdjForm] = useState({ kind: 'prepay', amountCent: null, accountId: 0, payDate: localToday(), counterparty: '', reason: '', sourceCashLineId: 0, targetEventId: 0 });
   const [undoReason, setUndoReason] = useState('');
   const [queryInput, setQueryInput] = useState('');
   const [entryQueryInput, setEntryQueryInput] = useState('');
@@ -216,10 +216,11 @@ export default function V2Page() {
       });
   }, [loaded, user?.id, bumpCtx]);
 
-  // 加载可用预付款源列表（M14 PrepaySource DTO）
+  // 加载可用预付款源与未付原单列表（M14 PrepaySource / OpenOldDoc DTO）
   useEffect(() => {
     if (!user?.id || !projectId || !['owner', 'finance', 'site', 'employee'].includes(role)) {
       setPrepaySources([]);
+      setOldDocs([]);
       return;
     }
     let active = true;
@@ -232,6 +233,14 @@ export default function V2Page() {
       .catch(() => {
         if (active) setPrepaySources([]);
       });
+    if (['owner', 'finance'].includes(role)) {
+      api('/api/v2', { method: 'POST', body: { action: 'openOldDocs', input: { projectId } } })
+        .then((r) => {
+          if (!active || ctxTokenRef.current !== sentCtx) return;
+          setOldDocs(r.docs || []);
+        })
+        .catch(() => {});
+    }
     return () => { active = false; };
   }, [user?.id, projectId, role]);
 
@@ -340,6 +349,11 @@ export default function V2Page() {
       setFacts(q.items || []);
       setDocuments(q.documents || []);
       const pRole = projects.find((p) => p.id === pid)?.role;
+      if (['owner', 'finance', 'site', 'employee'].includes(pRole)) {
+        const ps = await api(`/api/v2?resource=prepaySources&projectId=${pid}`);
+        if (ctxTokenRef.current !== sentCtx) return;
+        setPrepaySources(ps.sources || []);
+      }
       if (['finance', 'owner'].includes(pRole)) {
         const r = await api(`/api/v2?resource=pending&projectId=${pid}`);
         if (ctxTokenRef.current !== sentCtx) return;
@@ -348,6 +362,9 @@ export default function V2Page() {
         const adj = await api(`/api/v2?resource=adjustments&projectId=${pid}`);
         if (ctxTokenRef.current !== sentCtx) return;
         setAdjustments(adj.adjustments || []);
+        const od = await api('/api/v2', { method: 'POST', body: { action: 'openOldDocs', input: { projectId: pid } } });
+        if (ctxTokenRef.current !== sentCtx) return;
+        setOldDocs(od.docs || []);
         if (pRole === 'owner') {
           const u = await api(`/api/v2?resource=prepayUndoPending&projectId=${pid}`);
           if (ctxTokenRef.current !== sentCtx) return;
@@ -755,6 +772,7 @@ export default function V2Page() {
 
   const registerAdj = async () => {
     if (!projectId || adjForm.amountCent == null || !adjForm.accountId || invalidMap.adjAmount) return;
+    if (adjForm.kind === 'refund' && !adjForm.sourceCashLineId) return;
     try {
       await call('registerPayment', {
         kind: adjForm.kind,
@@ -764,9 +782,11 @@ export default function V2Page() {
         payDate: adjForm.payDate,
         counterparty: adjForm.counterparty.trim() || null,
         reason: adjForm.reason.trim() || undefined,
+        ...(adjForm.kind === 'refund' ? { sourceCashLineId: Number(adjForm.sourceCashLineId) } : {}),
+        ...(adjForm.kind === 'standalone' && adjForm.targetEventId ? { targetEventId: Number(adjForm.targetEventId) } : {}),
         requestKey: crypto.randomUUID(),
       });
-      setAdjForm((f) => ({ ...f, amountCent: null, counterparty: '', reason: '' }));
+      setAdjForm((f) => ({ ...f, amountCent: null, counterparty: '', reason: '', sourceCashLineId: 0, targetEventId: 0 }));
       setSyncKey((k) => k + 1);
       await refresh();
     } catch {}
@@ -1197,18 +1217,32 @@ export default function V2Page() {
             <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 4 }}>
               <button type="button" onClick={addLine}>增加明细</button>
               {candidate.items && (
-                <label style={{ fontSize: 12, flex: 1 }}>
-                  本次实付
-                  <MoneyInput
-                    ariaLabel="本次实付"
-                    style={{ ...control, marginBottom: 0 }}
-                    valueCent={candidate.paidCent}
-                    nullable={true}
-                    syncKey={syncKey}
-                    onCommitCent={(v) => set('paidCent', v)}
-                    onValidityChange={(inv) => setFieldInvalid('paid', inv)}
-                  />
-                </label>
+                <>
+                  <label style={{ fontSize: 12, flex: 1 }}>
+                    整单结算参考（可选）
+                    <MoneyInput
+                      ariaLabel="整单结算参考"
+                      style={{ ...control, marginBottom: 0 }}
+                      valueCent={candidate.settlementReferenceCent}
+                      nullable={true}
+                      syncKey={syncKey}
+                      onCommitCent={(v) => set('settlementReferenceCent', v)}
+                      onValidityChange={(inv) => setFieldInvalid('settle', inv)}
+                    />
+                  </label>
+                  <label style={{ fontSize: 12, flex: 1 }}>
+                    本次实付
+                    <MoneyInput
+                      ariaLabel="本次实付"
+                      style={{ ...control, marginBottom: 0 }}
+                      valueCent={candidate.paidCent}
+                      nullable={true}
+                      syncKey={syncKey}
+                      onCommitCent={(v) => set('paidCent', v)}
+                      onValidityChange={(inv) => setFieldInvalid('paid', inv)}
+                    />
+                  </label>
+                </>
               )}
             </div>
             {((candidate.paidCent != null && candidate.paidCent > 0) || candidate.oldDebt) && (
@@ -1289,7 +1323,20 @@ export default function V2Page() {
                   aria-label="选择预付款单"
                   style={control}
                   value={candidate.prepay.sourceCashLineId || ''}
-                  onChange={(e) => set('prepay', { ...candidate.prepay, sourceCashLineId: Number(e.target.value) || null })}
+                  onChange={(e) => {
+                    const srcId = Number(e.target.value) || null;
+                    const src = prepaySources.find((s) => s.cashLineId === srcId);
+                    setCandidate((c) => {
+                      const nextSupplier = !c.supplier && src && (src.counterparty || src.payee)
+                        ? (src.counterparty || src.payee)
+                        : c.supplier;
+                      return {
+                        ...c,
+                        supplier: nextSupplier,
+                        prepay: c.prepay ? { ...c.prepay, sourceCashLineId: srcId } : null,
+                      };
+                    });
+                  }}
                 >
                   <option value="">请选择可用预付款单…</option>
                   {prepaySources.map((s) => (
@@ -1451,12 +1498,63 @@ export default function V2Page() {
                 aria-label="登记类型"
                 style={control}
                 value={adjForm.kind}
-                onChange={(e) => setAdjForm((f) => ({ ...f, kind: e.target.value }))}
+                onChange={(e) => setAdjForm((f) => ({ ...f, kind: e.target.value, sourceCashLineId: 0, targetEventId: 0 }))}
               >
                 <option value="prepay">预付登记</option>
                 <option value="standalone">独立付款</option>
                 <option value="refund">退款登记</option>
               </select>
+              {adjForm.kind === 'refund' && (
+                <>
+                  <select
+                    aria-label="选择源预付款单"
+                    style={control}
+                    value={adjForm.sourceCashLineId || ''}
+                    onChange={(e) => {
+                      const srcId = Number(e.target.value) || 0;
+                      const src = prepaySources.find((s) => s.cashLineId === srcId);
+                      setAdjForm((f) => ({
+                        ...f,
+                        sourceCashLineId: srcId,
+                        counterparty: src && (src.counterparty || src.payee) ? (src.counterparty || src.payee) : f.counterparty,
+                      }));
+                    }}
+                  >
+                    <option value="">请选择源预付款单（必选）…</option>
+                    {prepaySources.map((s) => (
+                      <option key={s.cashLineId} value={s.cashLineId}>
+                        {`${s.businessNo} · ${s.counterparty || s.payee || '未填往来方'} · 可退 ${yuan(s.unappliedCent)} 元`}
+                      </option>
+                    ))}
+                  </select>
+                  {!adjForm.sourceCashLineId && <p role="status">请选择有可退余额的源预付款单。</p>}
+                </>
+              )}
+              {adjForm.kind === 'standalone' && (
+                <select
+                  aria-label="关联未付原单（可选）"
+                  style={control}
+                  value={adjForm.targetEventId || ''}
+                  onChange={(e) => {
+                    const tid = Number(e.target.value) || 0;
+                    const doc = oldDocs.find((d) => d.eventId === tid);
+                    setAdjForm((f) => ({
+                      ...f,
+                      targetEventId: tid,
+                      counterparty: !f.counterparty.trim() && doc && (doc.counterparty || doc.payee)
+                        ? (doc.counterparty || doc.payee)
+                        : f.counterparty,
+                    }));
+                  }}
+                >
+                  <option value="">不关联特定原单（挂账）</option>
+                  {oldDocs.map((d) => (
+                    <option key={d.eventId} value={d.eventId}>
+                      {`${d.businessNo} · ${d.businessDate} · ${d.counterparty || d.payee || '未填往来方'} · 待付 ${yuan(d.payableCent)} 元`}
+                    </option>
+                  ))}
+                </select>
+              )}
               <MoneyInput
                 ariaLabel="调整单金额"
                 placeholder="金额（元）"
@@ -1480,7 +1578,12 @@ export default function V2Page() {
               <input aria-label="收付款日期" type="date" style={control} value={adjForm.payDate} onChange={(e) => setAdjForm((f) => ({ ...f, payDate: e.target.value }))} />
               <input aria-label="往来方" placeholder="供应商/往来方（选填）" style={control} value={adjForm.counterparty} onChange={(e) => setAdjForm((f) => ({ ...f, counterparty: e.target.value }))} />
               <input aria-label="登记说明" placeholder="事由/说明" style={control} value={adjForm.reason} onChange={(e) => setAdjForm((f) => ({ ...f, reason: e.target.value }))} />
-              <button type="button" onClick={registerAdj} disabled={busy || adjForm.amountCent == null || !adjForm.accountId || !!invalidMap.adjAmount} style={control}>
+              <button
+                type="button"
+                onClick={registerAdj}
+                disabled={busy || adjForm.amountCent == null || !adjForm.accountId || !!invalidMap.adjAmount || (adjForm.kind === 'refund' && !adjForm.sourceCashLineId)}
+                style={control}
+              >
                 提交登记（待老板审批）
               </button>
             </div>
@@ -1571,9 +1674,10 @@ export default function V2Page() {
                         {r.paymentAllocation === 'unallocated' && <span> · 行实付未分摊</span>}
                       </p>
                     ))}
-                    {role !== 'manager' && result.documents?.filter((d) => 'paidCent' in d).map((d) => (
+                    {role !== 'manager' && result.documents?.filter((d) => 'paidCent' in d || d.settlementReferenceCent != null).map((d) => (
                       <p key={d.draftId}>
                         整单 {d.businessNo} 本单实付 {d.paidCent === null ? '未知' : `${yuan(d.paidCent)} 元`}
+                        {d.settlementReferenceCent != null && <span> · 整单结算参考 {yuan(d.settlementReferenceCent)} 元</span>}
                       </p>
                     ))}
                     {result.note && <p>{result.note}</p>}
@@ -1589,10 +1693,11 @@ export default function V2Page() {
                 {role !== 'manager' && f.paymentAllocation === 'unallocated' && <span> · 行实付未分摊</span>}
               </article>
             ))}
-            {role !== 'manager' && documents.filter((d) => 'paidCent' in d).map((d) => (
+            {role !== 'manager' && documents.filter((d) => 'paidCent' in d || d.settlementReferenceCent != null).map((d) => (
               <p key={d.draftId}>
                 整单 {d.businessNo} · 本单实付 {d.paidCent === null ? '未知' : `${yuan(d.paidCent)} 元`}
                 {d.paidCent > 0 ? '（未按行分摊）' : ''}
+                {d.settlementReferenceCent != null && <span> · 整单结算参考 {yuan(d.settlementReferenceCent)} 元</span>}
               </p>
             ))}
             {['finance', 'owner'].includes(role) && documents.some((d) => d.prepayLinkId) && (
@@ -1637,38 +1742,47 @@ export default function V2Page() {
         </section>
       )}
 
-      {show('5') && projectId > 0 && documents.some((d) => d.docId) && (
-        <section data-testid="v2-attachments" style={compactCard}>
-          <h2>业务附件</h2>
-          <select
-            aria-label="附件关联业务号"
-            style={control}
-            value={attachmentDocId}
-            onChange={async (e) => {
-              const id = Number(e.target.value);
-              setAttachmentDocId(id);
-              if (id) {
-                try {
-                  const r = await api(`/api/v2/attachment?docId=${id}`);
-                  setAttachments(r.attachments || []);
-                } catch (err) {
-                  setError(err.message);
+      {(() => {
+        const attachmentTargets = [
+          ...documents.filter((d) => d.docId).map((d) => ({ docId: d.docId, label: d.businessNo })),
+          ...adjustments
+            .filter((a) => a.status === 'approved' && a.docId && a.businessNo && !documents.some((d) => d.docId === a.docId))
+            .map((a) => ({ docId: a.docId, label: `${a.businessNo}（${a.kind}）` })),
+        ];
+        if (!show('5') || !(projectId > 0) || !attachmentTargets.length) return null;
+        return (
+          <section data-testid="v2-attachments" style={compactCard}>
+            <h2>业务附件</h2>
+            <select
+              aria-label="附件关联业务号"
+              style={control}
+              value={attachmentDocId}
+              onChange={async (e) => {
+                const id = Number(e.target.value);
+                setAttachmentDocId(id);
+                if (id) {
+                  try {
+                    const r = await api(`/api/v2/attachment?docId=${id}`);
+                    setAttachments(r.attachments || []);
+                  } catch (err) {
+                    setError(err.message);
+                  }
                 }
-              }
-            }}
-          >
-            <option value="0">选择已批准业务</option>
-            {documents.filter((d) => d.docId).map((d) => <option key={d.docId} value={d.docId}>{d.businessNo}</option>)}
-          </select>
-          {attachments.map((a) => <p key={a.id}><a href={`/api/v2/attachment?id=${a.id}`}>附件 #{a.id} · {a.mediaType}</a></p>)}
-          {role !== 'manager' && (
-            <>
-              <input aria-label="选择业务附件" type="file" accept=".pdf,.png,.jpg,.jpeg" onChange={(e) => setAttachmentFile(e.target.files?.[0] || null)} />
-              <button type="button" disabled={!attachmentDocId || !attachmentFile} onClick={uploadAttachment}>上传附件到本机隔离存储</button>
-            </>
-          )}
-        </section>
-      )}
+              }}
+            >
+              <option value="0">选择已批准业务</option>
+              {attachmentTargets.map((d) => <option key={d.docId} value={d.docId}>{d.label}</option>)}
+            </select>
+            {attachments.map((a) => <p key={a.id}><a href={`/api/v2/attachment?id=${a.id}`}>附件 #{a.id} · {a.mediaType}</a></p>)}
+            {role !== 'manager' && (
+              <>
+                <input aria-label="选择业务附件" type="file" accept=".pdf,.png,.jpg,.jpeg" onChange={(e) => setAttachmentFile(e.target.files?.[0] || null)} />
+                <button type="button" disabled={!attachmentDocId || !attachmentFile} onClick={uploadAttachment}>上传附件到本机隔离存储</button>
+              </>
+            )}
+          </section>
+        );
+      })()}
 
       {projectId > 0 && <p><a href={`/api/v2/export?projectId=${projectId}`}>导出当前授权项目的明细 CSV</a></p>}
     </main>

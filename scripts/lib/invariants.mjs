@@ -125,6 +125,28 @@ export function assertLedgerInvariants(db) {
       assert.equal(viewPool.unapplied_cent, expectedUnapplied, `v_prepay_paid mismatch for cash_line ${pool.cash_line_id}`);
     }
 
+    if (hasPrepayRefund) {
+      const activeRefunds = db.prepare(`
+        SELECT pr.id AS refund_id, pr.project_id, pr.source_cash_line_id, pr.refund_event_id, pr.amount_cent,
+               c.event_id AS source_event_id, c.amount_cent AS src_amount_cent, c.project_id AS src_project_id
+        FROM v2_prepay_refund pr
+        JOIN cash_line c ON c.id = pr.source_cash_line_id
+        WHERE NOT EXISTS(SELECT 1 FROM ledger_event rr WHERE rr.reverses = pr.refund_event_id AND rr.state = 'posted')
+      `).all();
+      for (const rf of activeRefunds) {
+        assert.equal(Number(rf.src_project_id), Number(rf.project_id), `v2_prepay_refund ${rf.refund_id} project mismatch`);
+        assert.ok(Number(rf.src_amount_cent) < 0, `v2_prepay_refund ${rf.refund_id} source cash_line not outgoing`);
+        const srcReversed = db.prepare("SELECT 1 FROM ledger_event r WHERE r.reverses = ? AND r.state = 'posted'").get(rf.source_event_id);
+        assert.equal(Boolean(srcReversed), false, `v2_prepay_refund ${rf.refund_id}: source prepay event ${rf.source_event_id} reversed while refund ${rf.refund_event_id} is active`);
+        const poolLinked = db.prepare(`SELECT COALESCE(SUM(l.linked_cent),0) s FROM payment_link l WHERE l.cash_line_id=? AND ${activeLinkWhere}`).get(rf.source_cash_line_id).s;
+        const poolRefunded = db.prepare(`
+          SELECT COALESCE(SUM(pr.amount_cent),0) s FROM v2_prepay_refund pr
+          WHERE pr.source_cash_line_id=? AND NOT EXISTS(SELECT 1 FROM ledger_event rr WHERE rr.reverses = pr.refund_event_id AND rr.state = 'posted')
+        `).get(rf.source_cash_line_id).s;
+        assert.ok(poolLinked + poolRefunded <= -Number(rf.src_amount_cent), `v2_prepay_refund ${rf.refund_id} exceeds source cash_line balance`);
+      }
+    }
+
     const activeLinkParties = db.prepare(`
       SELECT l.id AS link_id,
         COALESCE(NULLIF(TRIM(sd.counterparty),''), NULLIF(TRIM(se.payee),'')) AS src_party,
@@ -140,7 +162,7 @@ export function assertLedgerInvariants(db) {
     for (const lp of activeLinkParties) {
       const sp = (lp.src_party || '').trim();
       const dp = (lp.dst_party || '').trim();
-      if (sp || dp) {
+      if (sp && dp) {
         assert.equal(sp, dp, `payment_link ${lp.link_id} counterparty mismatch: src="${sp}" dst="${dp}"`);
       }
     }

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDb, initSchema, tx } from '../lib/db.mjs';
 import { applyMigrations, bootstrapAdmin, createUser } from '../lib/auth.mjs';
-import { grantRole, createDraft, editDraft, readDraft, submitDraft, decideDraft, requestAndApprove } from '../lib/v2.mjs';
+import { grantRole, createDraft, editDraft, readDraft, submitDraft, decideDraft, requestAndApprove, factQuery, registerPayment, requestAdjustment } from '../lib/v2.mjs';
 import { assertLedgerInvariants, captureLedgerSnapshot, assertZeroLedgerDelta } from '../scripts/lib/invariants.mjs';
 
 test('§7.3 ledger invariants hold across create/submit/return/approve/replay', () => {
@@ -240,6 +240,194 @@ test('Batch 2: ADV-2 double return audit, NEW-1 prepay refund & supplier guard, 
     assert.throws(
       () => submitDraft(db, site, { draftId: dSameAfterRefund.draftId, expectedRevision: dSameAfterRefund.revision, requestKey: 'b2-same-after-ref' }),
       /PAYMENT_OVERAPPLY/
+    );
+
+    assertLedgerInvariants(db);
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Batch V4: V4-NEW-1 refund reverse guard, V4-NEW-4 Q-D29 prepay apply, V4-NEW-5 blank counterparty, V4-NEW-8(1) cross-project 404', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jz-inv-v4-'));
+  const db = openDb(join(dir, 'inv-v4.db'));
+  try {
+    initSchema(db);
+    applyMigrations(db);
+    const adminId = bootstrapAdmin(db, { loginSubject: 'v4-admin', password: 'Audit-Local-Only-12', displayName: '管理' });
+    const admin = { id: adminId, role: 'admin' };
+    const { pid, pid2, acc, acc2 } = tx(db, () => {
+      const p1 = Number(db.prepare("INSERT INTO project(code,name) VALUES('V4P1','四审项目1')").run().lastInsertRowid);
+      const p2 = Number(db.prepare("INSERT INTO project(code,name) VALUES('V4P2','四审项目2')").run().lastInsertRowid);
+      for (const p of [p1, p2]) {
+        for (const name of ['小料', '其他杂费']) {
+          db.prepare('INSERT INTO category(project_id,code,name) VALUES(?,?,?)').run(p, name, name);
+        }
+      }
+      const a1 = Number(db.prepare("INSERT INTO cash_account(code,name,kind) VALUES('V4C1','现金1','company')").run().lastInsertRowid);
+      const a2 = Number(db.prepare("INSERT INTO cash_account(code,name,kind) VALUES('V4C2','现金2','company')").run().lastInsertRowid);
+      db.prepare('INSERT INTO project_account(project_id,account_id) VALUES(?,?)').run(p1, a1);
+      db.prepare('INSERT INTO project_account(project_id,account_id) VALUES(?,?)').run(p2, a2);
+      return { pid: p1, pid2: p2, acc: a1, acc2: a2 };
+    });
+    const ownerId = createUser(db, admin, { loginSubject: 'v4-owner', password: 'Audit-Local-Only-12', displayName: '老板', role: 'owner' });
+    const siteId = createUser(db, admin, { loginSubject: 'v4-site', password: 'Audit-Local-Only-12', displayName: '现场', role: 'material' });
+    const finId = createUser(db, admin, { loginSubject: 'v4-fin', password: 'Audit-Local-Only-12', displayName: '财务', role: 'finance' });
+    grantRole(db, admin, { userId: ownerId, projectId: pid, role: 'owner' });
+    grantRole(db, admin, { userId: siteId, projectId: pid, role: 'site' });
+    grantRole(db, admin, { userId: finId, projectId: pid, role: 'finance' });
+    const owner = { id: ownerId, role: 'owner' };
+    const site = { id: siteId, role: 'material' };
+    const fin = { id: finId, role: 'finance' };
+
+    // V4-NEW-1: prepay 300 -> refund 300 -> reversing prepay must be blocked (REFUND_EXISTS + DDL trigger)
+    const pPrepay = requestAndApprove(db, owner, {
+      kind: 'prepay', projectId: pid, amountCent: 30000, accountId: acc, payDate: '2026-12-10',
+      counterparty: '甲五金店', reason: '预付300', requestKey: 'v4-prepay-1',
+    });
+    const prepayEventId = pPrepay.eventIds[0];
+    const prepayCashLineId = pPrepay.cashLineIds[0];
+    const pRefund = requestAndApprove(db, owner, {
+      kind: 'refund', projectId: pid, sourceCashLineId: prepayCashLineId, amountCent: 30000, accountId: acc,
+      payDate: '2026-12-10', counterparty: '甲五金店', reason: '全额退回', requestKey: 'v4-refund-1',
+    });
+    const refundEventId = pRefund.eventIds[0];
+    assert.throws(
+      () => requestAndApprove(db, owner, {
+        kind: 'reversal', projectId: pid, targetEventId: prepayEventId, reason: '越过退款冲销源预付', requestKey: 'v4-rev-prepay-blocked',
+      }),
+      /REFUND_EXISTS/
+    );
+    assert.throws(
+      () => db.prepare(
+        "INSERT INTO ledger_event(doc_id,project_id,revision,kind,business_date,request_key,payload_hash,actor_id,reverses) VALUES(1,?,99,'reverse','2026-12-10','raw-trig','h',?,?)"
+      ).run(pid, owner.id, prepayEventId),
+      /REFUND_EXISTS/
+    );
+    assert.equal(factQuery(db, owner, { projectId: pid, metric: 'cashNet', item: null }).totalCent, 0);
+    // Reverse refund first -> then prepay reversal is cleanly allowed
+    requestAndApprove(db, owner, {
+      kind: 'reversal', projectId: pid, targetEventId: refundEventId, reason: '先冲销退款单', requestKey: 'v4-rev-refund-1',
+    });
+    requestAndApprove(db, owner, {
+      kind: 'reversal', projectId: pid, targetEventId: prepayEventId, reason: '再冲销源预付单', requestKey: 'v4-rev-prepay-ok',
+    });
+    assert.equal(factQuery(db, owner, { projectId: pid, metric: 'cashNet', item: null }).totalCent, 0);
+    assertLedgerInvariants(db);
+
+    // V4-NEW-4 (Q-D29): old doc 4500 -> doc2 oldDebt 4500 -> writeoff_undo -> doc3 prepay 4500
+    const d1 = createDraft(db, site, {
+      kind: 'purchase', sourceText: null,
+      candidate: {
+        projectId: pid, businessDate: '2026-12-08', item: '电缆', quantity: '1', unit: '卷',
+        buyUnitCent: null, costCent: 4500, paidCent: 0, supplier: '甲五金店', recipient: null,
+        settlementReferenceCent: null, accountId: acc, oldDebt: null, prepay: null,
+      },
+    });
+    const d1Sub = submitDraft(db, site, { draftId: d1.draftId, expectedRevision: d1.revision, requestKey: 'v4-d1-sub' });
+    const d1App = decideDraft(db, fin, { draftId: d1.draftId, expectedRevision: d1Sub.revision, requestKey: 'v4-d1-app', approved: true, note: null });
+    const oldEventId = d1App.receipts[0].eventId;
+
+    const d2 = createDraft(db, site, {
+      kind: 'purchase', sourceText: null,
+      candidate: {
+        projectId: pid, businessDate: '2026-12-09', item: '开关', quantity: '1', unit: '只',
+        buyUnitCent: null, costCent: 2000, paidCent: 0, supplier: '甲五金店', recipient: null,
+        settlementReferenceCent: null, accountId: acc,
+        oldDebt: { amountCent: 4500, targetEventId: oldEventId, payee: null }, prepay: null,
+      },
+    });
+    const d2Sub = submitDraft(db, site, { draftId: d2.draftId, expectedRevision: d2.revision, requestKey: 'v4-d2-sub' });
+    const d2App = decideDraft(db, fin, { draftId: d2.draftId, expectedRevision: d2Sub.revision, requestKey: 'v4-d2-app', approved: true, note: null });
+
+    requestAndApprove(db, owner, {
+      kind: 'writeoff_undo', projectId: pid, draftId: d2.draftId, reason: '核错了撤销', requestKey: 'v4-wo-undo',
+    });
+    const oldCashLineId = db.prepare(
+      "SELECT c.id FROM cash_line c JOIN ledger_event e ON e.id = c.event_id WHERE e.request_key = ?"
+    ).get(`v2/${d2.draftId}/old`).id;
+
+    const d3 = createDraft(db, site, {
+      kind: 'purchase', sourceText: null,
+      candidate: {
+        projectId: pid, businessDate: '2026-12-10', item: '配电箱', quantity: '1', unit: '台',
+        buyUnitCent: null, costCent: 8000, paidCent: 0, supplier: '甲五金店', recipient: null,
+        settlementReferenceCent: null, accountId: acc, oldDebt: null,
+        prepay: { amountCent: 4500, sourceCashLineId: oldCashLineId },
+      },
+    });
+    const d3Sub = submitDraft(db, site, { draftId: d3.draftId, expectedRevision: d3.revision, requestKey: 'v4-d3-sub' });
+    decideDraft(db, fin, { draftId: d3.draftId, expectedRevision: d3Sub.revision, requestKey: 'v4-d3-app', approved: true, note: null });
+
+    const qAll = factQuery(db, owner, { projectId: pid, metric: 'items', item: null });
+    const doc2Summary = qAll.documents.find((doc) => doc.draftId === d2.draftId);
+    const doc3Summary = qAll.documents.find((doc) => doc.draftId === d3.draftId);
+    assert.equal(doc2Summary.oldDebtCent, 0, 'V4-NEW-4: original doc2 oldDebtCent must remain 0 after Q-D29 re-application');
+    assert.equal(doc3Summary.prepayCent, 4500, 'V4-NEW-4: doc3 must show converted prepayCent=4500');
+    assert.ok(doc3Summary.prepayLinkId > 0, 'V4-NEW-4: doc3 must expose prepayLinkId');
+
+    // V4-NEW-5: one-sided blank counterparty works; both non-empty mismatch still fails
+    const dNullSup = createDraft(db, site, {
+      kind: 'purchase', sourceText: null,
+      candidate: {
+        projectId: pid, businessDate: '2026-12-10', item: '电表', quantity: '1', unit: '块',
+        buyUnitCent: null, costCent: 6500, paidCent: null, supplier: null, recipient: null,
+        settlementReferenceCent: null, accountId: null, oldDebt: null, prepay: null,
+      },
+    });
+    const dNullSub = submitDraft(db, site, { draftId: dNullSup.draftId, expectedRevision: dNullSup.revision, requestKey: 'v4-nullsup-sub' });
+    const dNullApp = decideDraft(db, fin, { draftId: dNullSup.draftId, expectedRevision: dNullSub.revision, requestKey: 'v4-nullsup-app', approved: true, note: null });
+    requestAndApprove(db, owner, {
+      kind: 'standalone', projectId: pid, targetEventId: dNullApp.receipts[0].eventId, amountCent: 3000, accountId: acc,
+      payDate: '2026-12-10', counterparty: '甲五金店', reason: '无供应商原单补付', requestKey: 'v4-pay-named-on-null',
+    });
+
+    const dNamedSup = createDraft(db, site, {
+      kind: 'purchase', sourceText: null,
+      candidate: {
+        projectId: pid, businessDate: '2026-12-10', item: '水表', quantity: '1', unit: '块',
+        buyUnitCent: null, costCent: 5000, paidCent: null, supplier: '甲五金店', recipient: null,
+        settlementReferenceCent: null, accountId: null, oldDebt: null, prepay: null,
+      },
+    });
+    const dNamedSub = submitDraft(db, site, { draftId: dNamedSup.draftId, expectedRevision: dNamedSup.revision, requestKey: 'v4-namedsup-sub' });
+    const dNamedApp = decideDraft(db, fin, { draftId: dNamedSup.draftId, expectedRevision: dNamedSub.revision, requestKey: 'v4-namedsup-app', approved: true, note: null });
+    requestAndApprove(db, owner, {
+      kind: 'standalone', projectId: pid, targetEventId: dNamedApp.receipts[0].eventId, amountCent: 2000, accountId: acc,
+      payDate: '2026-12-10', counterparty: null, reason: '空往来方补付继承原单', requestKey: 'v4-pay-null-on-named',
+    });
+    assert.throws(
+      () => registerPayment(db, fin, {
+        kind: 'standalone', projectId: pid, targetEventId: dNamedApp.receipts[0].eventId, amountCent: 1000, accountId: acc,
+        payDate: '2026-12-10', counterparty: '乙水泥厂', reason: '跨供应商拦截', requestKey: 'v4-pay-cross-party',
+      }),
+      /COUNTERPARTY_MISMATCH/
+    );
+
+    // V4-NEW-8(1): cross-project targetEventId/linkId returns identical 404 NOT_FOUND as missing ID
+    const p2Prepay = requestAndApprove(db, admin, {
+      kind: 'prepay', projectId: pid2, amountCent: 10000, accountId: acc2, payDate: '2026-12-10',
+      counterparty: '二期供应商', reason: '项目2预付', requestKey: 'v4-p2-prepay',
+    });
+    assert.throws(
+      () => registerPayment(db, owner, {
+        kind: 'refund', projectId: pid, sourceCashLineId: p2Prepay.cashLineIds[0], amountCent: 1000, accountId: acc,
+        payDate: '2026-12-10', counterparty: null, reason: '跨项目源预付探测', requestKey: 'v4-p2-refund-probe',
+      }),
+      /^Error: NOT_FOUND$/
+    );
+    assert.throws(
+      () => requestAdjustment(db, owner, {
+        kind: 'reversal', projectId: pid, targetEventId: p2Prepay.eventIds[0], reason: '跨项目冲销探测', requestKey: 'v4-p2-rev-probe',
+      }),
+      /^Error: NOT_FOUND$/
+    );
+    assert.throws(
+      () => requestAdjustment(db, owner, {
+        kind: 'reversal', projectId: pid, targetEventId: 9999999, reason: '不存在ID探测', requestKey: 'v4-miss-rev-probe',
+      }),
+      /^Error: NOT_FOUND$/
     );
 
     assertLedgerInvariants(db);
