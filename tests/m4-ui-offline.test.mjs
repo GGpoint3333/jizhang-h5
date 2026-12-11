@@ -739,6 +739,23 @@ test('V4-NEW-2 + V4-NEW-7 + V4-NEW-8(2) Browser E2E: 屏3退款选源预付审�
   await finAppPg.getByLabel('查账问题').fill('胶带结算价是多少');
   await finAppPg.getByRole('button', { name: '提问查账' }).click();
   await finAppPg.locator('[data-testid="v2-query-answer"]').filter({ hasText: '整单结算参考 600.00 元' }).waitFor();
+
+  // V5-SUG-1: 在屏③选择 refund 源预付后切换项目，adjForm 必须清空 sourceCashLineId 与金额，禁用提交
+  await finAppPg.getByRole('button', { name: '全部' }).click();
+  await finAppPg.getByLabel('登记类型').selectOption('refund');
+  const pSrcSelect = finAppPg.getByLabel('选择源预付款单');
+  await pSrcSelect.locator(`option[value="${srcCashLineId}"]`).waitFor({ state: 'attached' });
+  await pSrcSelect.selectOption(String(srcCashLineId));
+  await finAppPg.getByLabel('调整单金额').fill('20.00');
+  await finAppPg.getByLabel('调整单金额').blur();
+  await finAppPg.locator('[data-testid="v2-project"]').selectOption(String(pB));
+  assert.equal(await finAppPg.getByLabel('登记类型').inputValue(), 'prepay');
+  assert.equal(await finAppPg.getByLabel('选择源预付款单').count(), 0);
+  assert.equal(await finAppPg.getByLabel('调整单金额').inputValue(), '');
+  await finAppPg.getByLabel('登记类型').selectOption('refund');
+  assert.equal(await finAppPg.getByLabel('选择源预付款单').inputValue(), '');
+  assert.equal(await finAppPg.getByRole('button', { name: '提交登记（待老板审批）' }).isDisabled(), true);
+
   await finAppPg.close();
 });
 

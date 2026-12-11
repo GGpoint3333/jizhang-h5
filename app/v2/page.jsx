@@ -969,9 +969,13 @@ export default function V2Page() {
                 setDocuments([]);
                 setInvoices([]);
                 setAttachments([]);
+                setAttachmentDocId(0);
+                setAttachmentFile(null);
+                setUndoReason('');
                 setPending([]);
                 setPendingLoaded(false);
                 setAdjustments([]);
+                setAdjForm({ kind: 'prepay', amountCent: null, accountId: 0, payDate: localToday(), counterparty: '', reason: '', sourceCashLineId: 0, targetEventId: 0 });
                 setPrepayUndoPending([]);
                 setOldDocs([]);
                 setPrepaySources([]);
