@@ -91,6 +91,15 @@ test('M03 / Q-D14: “一块钱/电表一块”标歧义或正确规整，“买
     ['买电缆YJV-4*25两卷每卷500元', '电缆', 'YJV-4*25', '2', '卷', 100000],
     ['买角钢50*50*5两根每根80元', '角钢', '50*50*5', '2', '根', 16000],
     ['买不锈钢管304两根每根60元', '不锈钢管', '304', '2', '根', 12000],
+    // V6-NEW-1: 区分连续数量与空白分隔的纯数字型号。
+    ['买螺栓15个每个2元', '螺栓', null, '15', '个', 3000],
+    ['买钢筋25根每根30元', '钢筋', null, '25', '根', 75000],
+    ['买管子12.5米每米10元', '管子', null, '12.5', '米', 12500],
+    ['买胶带12卷每卷5元', '胶带', null, '12', '卷', 6000],
+    ['买开关10个200元', '开关', null, '10', '个', 20000],
+    ['买水泥20袋每袋25元', '水泥', null, '20', '袋', 50000],
+    ['买电线100米每米5元', '电线', null, '100', '米', 50000],
+    ['买不锈钢管304 2根每根60元', '不锈钢管', '304', '2', '根', 12000],
   ]) {
     const out = extractCandidate(text, 1, '2026-12-10');
     assert.equal(out.candidate.item, item, `${text} item`);
@@ -100,6 +109,26 @@ test('M03 / Q-D14: “一块钱/电表一块”标歧义或正确规整，“买
     assert.equal(out.candidate.costCent, costCent, `${text} costCent`);
     assert.equal(out.question, null, `${text} question`);
   }
+
+  const spacedQty = extractCandidate('买水泥10 袋每袋25元', 1, '2026-12-10');
+  assert.equal(spacedQty.candidate.item, '水泥');
+  assert.equal(spacedQty.candidate.spec, null);
+  assert.equal(spacedQty.candidate.quantity, '10');
+  assert.equal(spacedQty.candidate.unit, '袋');
+  assert.equal(spacedQty.candidate.costCent, null);
+  assert.equal(spacedQty.question?.field, 'items');
+
+  const numericMulti = extractCandidate('买螺栓15个每个2元，另买不锈钢管304两根每根60元', 1, '2026-12-10');
+  assert.equal(numericMulti.question?.field, 'items');
+  assert.equal(numericMulti.candidate.items?.length, 2);
+  assert.deepEqual(
+    numericMulti.candidate.items.map(({ item, spec, quantity, unit, costCent }) => ({ item, spec, quantity, unit, costCent })),
+    [
+      { item: '螺栓', spec: null, quantity: '15', unit: '个', costCent: 3000 },
+      { item: '不锈钢管', spec: '304', quantity: '2', unit: '根', costCent: 12000 },
+    ],
+  );
+  assert.equal(numericMulti.candidate.costCent, 15000);
 
   // NEW-9: 单行单价与共N元冲突提示双金额
   const conflictOut = extractCandidate('买电表2块每块30元共65元', 1, '2026-12-10');
@@ -347,6 +376,21 @@ test('M06 HTTP: spec 落库 item_line.spec、退回原因落库与再编辑、re
   const dnRead = await (await siteCtx.request.get(`${baseUrl}/api/v2?resource=draft&id=${dnDraft.body.draftId}`)).json();
   assert.equal(dnRead.manualEdited, false, 'Untouched DN20 must not flag manualEdited');
   assert.deepEqual(dnRead.manualDiffs, []);
+
+  for (const sourceText of [
+    '买水泥P.O42.5十袋每袋25元',
+    '买螺栓15个每个2元',
+    '买螺栓15个每个2元，另买不锈钢管304两根每根60元',
+  ]) {
+    const { candidate } = extractCandidate(sourceText, projectId, '2026-12-10');
+    const draft = await v2(siteCtx, 'create', { kind: 'purchase', candidate, sourceText });
+    assert.equal(draft.status, 201, sourceText);
+    const response = await siteCtx.request.get(`${baseUrl}/api/v2?resource=draft&id=${draft.body.draftId}`);
+    assert.equal(response.status(), 200, sourceText);
+    const read = await response.json();
+    assert.equal(read.manualEdited, false, sourceText);
+    assert.deepEqual(read.manualDiffs, [], sourceText);
+  }
 
   const costEditSrc = '买电表1块65元';
   const costEditCand = { ...extractCandidate(costEditSrc, projectId, '2026-12-10').candidate, projectId, businessDate: '2026-12-10' };
