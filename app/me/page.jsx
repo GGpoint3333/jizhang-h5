@@ -1,15 +1,15 @@
 "use client";
-// 我的（V4.0）：身份/角色/退出；主管理额外有系统管理入口。
+// 个人页显示登录身份，工作台按各项目的实际授权展示业务权限。
 import { useSession, api, TopBar } from "@/components/shared.jsx";
 import { clearOfflineForUser } from "@/lib/v2-outbox.mjs";
 
 const ROLE_LABEL = { admin: "主管理", owner: "老板", material: "材料员", field: "施工员", finance: "财务" };
 const ROLE_DESC = {
-  admin: "全部业务权限，系统唯一主管理；可管理模型、用户、角色、业务配置",
-  owner: "只读浏览与一句话查账，不记账、不修改、不审批",
-  material: "授权项目与账户内的材料录入；无模型/用户/角色管理",
-  field: "授权项目与账户内的人工、机械录入；无模型/用户/角色管理",
-  finance: "调整业务数据，保留更正与操作日志；不可改模型/用户/角色/授权",
+  admin: "可管理项目、资金账户、用户与项目授权，也可录单及审批。",
+  owner: "在授权为老板的项目内，可录单、查账、审批普通草稿与调整单。",
+  material: "在获授权项目内工作。录入、查账范围以项目角色为准。",
+  field: "在获授权项目内工作。现场角色可采购，员工角色可录本人报销。",
+  finance: "在授权为财务的项目内可查账、审批他人普通草稿及登记调整单。",
 };
 
 function Me() {
@@ -32,12 +32,11 @@ function Me() {
           <p className="hint">{ROLE_DESC[user.role] || ""}</p>
           {user.role === "admin" && (
             <div className="todo-item">
-              <a href="/v2" style={{ color: "var(--primary)", fontWeight: 600, fontSize: 18 }}>进入记账与管理工作台 →</a>
+              <a href="/v2?screen=admin" className="shark-account-link">进入记账与管理工作台 →</a>
             </div>
           )}
           <button className="ghost" data-testid="logout" onClick={out}>退出登录</button>
         </div>
-        <p className="hint">当前角色可见入口由后端权限决定，与前端展示一致。</p>
       </div>
     </>
   );

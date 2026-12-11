@@ -429,6 +429,12 @@ test('A02 Browser E2E: 多行文字提取“买电表1块65元，另买胶带2�
   assert.equal(await sitePage.getByLabel('第 2 项品名').inputValue(), '胶带');
   assert.equal(await sitePage.getByLabel('第 2 项成本').inputValue(), '10.00');
 
+  const dock = await sitePage.getByTestId('bottomnav').boundingBox();
+  for (const control of [sitePage.getByLabel('第 2 项成本'), sitePage.getByText('75.00 元', { exact: true }), sitePage.getByRole('button', { name: '生成草稿' })]) {
+    const box = await control.boundingBox();
+    assert.ok(dock && box && box.y >= 0 && box.y + box.height <= dock.y, `两行草稿被 500×881 底栏遮挡：${JSON.stringify({ box, dock })}`);
+  }
+
   await sitePage.getByRole('button', { name: '确认全部明细' }).click();
   await sitePage.getByRole('button', { name: '生成草稿' }).click();
   await sitePage.locator('[data-testid="v2-draft-status"]').waitFor();

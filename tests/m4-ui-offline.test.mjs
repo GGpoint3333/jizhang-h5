@@ -741,7 +741,7 @@ test('V4-NEW-2 + V4-NEW-7 + V4-NEW-8(2) Browser E2E: 屏3退款选源预付审�
   await finAppPg.locator('[data-testid="v2-query-answer"]').filter({ hasText: '整单结算参考 600.00 元' }).waitFor();
 
   // V5-SUG-1: 在屏③选择 refund 源预付后切换项目，adjForm 必须清空 sourceCashLineId 与金额，禁用提交
-  await finAppPg.getByRole('button', { name: '全部' }).click();
+  await finAppPg.getByRole('button', { name: '全部', exact: true }).click();
   await finAppPg.getByLabel('登记类型').selectOption('refund');
   const pSrcSelect = finAppPg.getByLabel('选择源预付款单');
   await pSrcSelect.locator(`option[value="${srcCashLineId}"]`).waitFor({ state: 'attached' });

@@ -56,7 +56,7 @@ test('V10: 空库纯前端建项目、授权、过账与移动端脱敏', { time
   }
 
   async function layout(page) {
-    for (const viewport of [{ width: 360, height: 740 }, { width: 390, height: 844 }]) {
+    for (const viewport of [{ width: 360, height: 740 }, { width: 390, height: 844 }, { width: 500, height: 881 }]) {
       await page.setViewportSize(viewport);
       const measure = await page.evaluate(() => {
         const visible = (element) => element.getClientRects().length > 0;
@@ -130,6 +130,11 @@ test('V10: 空库纯前端建项目、授权、过账与移动端脱敏', { time
   const site = await login('v10-local-site', changedPassword);
   await site.getByTestId('screen-2').waitFor();
   assert.equal(await site.getByRole('button', { name: '⑥ 管理' }).count(), 0);
+  await click(site, '① 入口');
+  const dock = site.getByTestId('bottomnav');
+  await dock.getByRole('link', { name: '记账', exact: true }).click();
+  assert.equal(new URL(site.url()).hash, '#screen-2');
+  await site.getByTestId('screen-2').waitFor();
   await site.getByLabel('原话证据').fill('买螺栓15个每个2元');
   await click(site, '从文字提取候选');
   await site.waitForFunction(() => document.querySelector('[aria-label="成本"]')?.value === '30.00');
@@ -155,12 +160,21 @@ test('V10: 空库纯前端建项目、授权、过账与移动端脱敏', { time
   await fin.getByRole('button', { name: '前往 ③ 待办审批' }).waitFor();
   await click(fin, '前往 ⑤ 查账');
   await fin.getByTestId('screen-5').getByText(/行成本 30\.00 元/).waitFor();
+  await click(fin, '累计成本');
+  await fin.getByTestId('v2-query').getByText('累计成本 · 30.00 元').waitFor();
+  await click(fin, '现金流出');
+  await fin.getByTestId('v2-query').getByText('现金流出 · 0.00 元').waitFor();
   await layout(fin);
 
   const manager = await login('v10-local-manager');
   const managerFacts = manager.getByTestId('screen-5');
   await managerFacts.getByText('螺栓', { exact: true }).waitFor();
+  assert.equal(await managerFacts.getByRole('navigation', { name: '查账指标' }).getByRole('button').count(), 1);
   assert.doesNotMatch(await managerFacts.innerText(), /(?:\d+\.\d{2}\s*元|行成本|实付|结算参考)/);
+  await manager.getByText('操作审计', { exact: true }).click();
+  const managerAudit = manager.locator('.shark-audit');
+  await managerAudit.locator('article').first().waitFor();
+  assert.doesNotMatch(await managerAudit.innerText(), /\d+\.\d{2}\s*元/);
   await layout(manager);
   await admin.getByRole('button', { name: '全部', exact: true }).click();
   await admin.getByTestId('screen-1').waitFor();

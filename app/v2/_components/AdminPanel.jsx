@@ -86,7 +86,7 @@ export default function AdminPanel({ userId, projects, projectId, refreshProject
   return (
     <section data-testid="screen-admin" aria-label="基础管理">
       <h2>基础管理</h2>
-      {notice && <p role="status">{notice}</p>}
+      {notice && <p role="status" className="shark-notice">{notice}</p>}
       {error && <p className="error" role="alert">{error}</p>}
       <section className="panel">
         <h3>项目管理</h3>
