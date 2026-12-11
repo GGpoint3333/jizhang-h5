@@ -65,3 +65,27 @@ test('计价单位不匹配或人数无计价口径时不推算总额', () => {
   assert.equal(clean.candidate.supplier, '合成电材');
   assert.equal(clean.candidate.recipient, null);
 });
+
+test('Case 06 人数与无计价单位的结算单价不能生成结算总额', () => {
+  const result = extractCandidate('2025年11月23号修打包箱人工2人1天，只有结算单价280元，数量和成本未填', 1, '2026-12-11');
+  assert.equal(result.candidate.costCent, null);
+  assert.equal(result.candidate.settlementReferenceCent, null);
+  assert.ok(result.question);
+  for (const [source, expected] of [
+    ['人工2人，结算金额560元', 56000],
+    ['人工2人，结算单价每人280元', 56000],
+    ['人工2人，4工日，结算每工日280元', 112000],
+    ['人工2人，结算每工日280元', null],
+  ]) {
+    assert.equal(extractCandidate(source, 1, '2026-12-11').candidate.settlementReferenceCent, expected, source);
+  }
+});
+
+test('Case 07 代付和编号不会成为本单位实付', () => {
+  const source = '2025年10月1号SBS改性沥青耐根穿刺防水卷材4.0mm，1000平方米，单价19.8元，供应商-甲代付（测试A90-07）';
+  const result = extractCandidate(source, 1, '2026-12-11');
+  assert.equal(result.candidate.costCent, 1980000);
+  assert.equal(result.candidate.paidCent, null);
+  assert.equal(result.evidence.paid, null);
+  assert.equal(extractCandidate(source + '，我方本次已付120元', 1, '2026-12-11').candidate.paidCent, 12000);
+});
