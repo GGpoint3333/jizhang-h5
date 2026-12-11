@@ -62,7 +62,7 @@ function Gate() {
             <label className="field"><span>口令</span>
               <input data-testid="login-password" type="password" value={form.password} onChange={set("password")} autoComplete={needBootstrap ? "new-password" : "current-password"} required minLength={needBootstrap ? 8 : undefined} />
             </label>
-            <button data-testid="login-submit" disabled={busy}>{needBootstrap ? "启用系统" : "登录"}</button>
+            <button type="submit" className="login-submit" data-testid="login-submit" disabled={busy}>{needBootstrap ? "启用系统" : "登录"}</button>
             <Err e={err} />
           </form>
         </div>

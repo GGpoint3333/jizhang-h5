@@ -234,6 +234,90 @@ test('V10: 空库纯前端建项目、授权、过账与移动端脱敏', { time
     await admin.unrouteAll({ behavior: 'wait' });
   }
 
+  await selector.selectOption(firstProject);
+  await click(admin, '③ 待办');
+  await admin.getByLabel('登记类型').selectOption('income');
+  await admin.getByLabel('调整单金额').fill('123.45');
+  await admin.getByLabel('登记账户').selectOption({ label: 'V10隔离资金' });
+  await admin.getByLabel('往来方').fill('合成甲方');
+  await click(admin, '提交登记（待老板审批）');
+  const incoming = admin.getByTestId('v2-adjustments').locator('article').filter({ hasText: '合成甲方' });
+  await incoming.getByRole('button', { name: '批准调整' }).click();
+  await incoming.getByText(/approved/).waitFor();
+  await click(admin, '⑤ 查账');
+  await click(admin, '净现金');
+  await admin.getByText('现金流入（收款/退款回流）：+123.45 元', { exact: true }).waitFor();
+  await admin.getByText('筛选与排序', { exact: true }).click();
+  await admin.getByLabel('关键词').fill('合成甲方');
+  await admin.getByLabel('业务类型筛选').selectOption('income');
+  await click(admin, '应用筛选');
+  await admin.getByRole('button', { name: '项目收款', exact: true }).click();
+  const detail = admin.getByTestId('v2-ledger-detail');
+  await detail.getByText('供应商/往来方：合成甲方').waitFor();
+  await layout(admin);
+  await detail.getByLabel('冲销原因（至少两字）').fill('合成页面验收');
+  await detail.getByRole('button', { name: '红字冲销作废' }).click();
+  await admin.getByText('红字冲销完成，原单和审计记录已保留。', { exact: true }).waitFor();
+  await admin.getByText('净现金（流入 − 流出）：0.00 元', { exact: true }).waitFor();
+  await admin.getByText('操作审计', { exact: true }).click();
+  await admin.getByText('审批红字冲销', { exact: true }).first().waitFor();
+
+  await click(admin, '⑥ 管理');
+  await admin.getByLabel('资金账户编码').fill('V10-FUNDS-B');
+  await admin.getByLabel('资金账户名称').fill('V10备用资金');
+  await click(admin, '创建资金账户');
+  await admin.getByLabel('绑定账户').selectOption({ label: 'V10备用资金（V10-FUNDS-B）' });
+  await click(admin, '绑定资金账户');
+  await admin.getByText('资金账户已绑定', { exact: true }).waitFor();
+  await site.goto(origin + '/v2?screen=2');
+  await site.getByLabel('原话证据').fill('买手套20副每副6元');
+  await click(site, '从文字提取候选');
+  await site.waitForFunction(() => document.querySelector('[aria-label="成本"]')?.value === '120.00');
+  await click(site, '同成本');
+  await site.waitForFunction(() => document.querySelector('[aria-label="本次实付"]')?.value === '120.00');
+  await click(site, '生成草稿');
+  await site.getByTestId('v2-draft-status').waitFor();
+  const submitted = [];
+  site.on('request', (req) => {
+    if (req.method() === 'POST' && req.url().endsWith('/api/v2') && req.postDataJSON()?.action === 'submit') submitted.push(req);
+  });
+  await click(site, '提交财务审批');
+  await site.getByTestId('v2-error').getByText('请选择付款账户').waitFor();
+  assert.equal(await site.getByLabel('付款账户').evaluate((el) => document.activeElement === el), true);
+  assert.equal(await site.getByLabel('品名').inputValue(), '手套');
+  assert.equal(submitted.length, 0);
+  await site.getByLabel('付款账户').selectOption({ label: 'V10隔离资金' });
+  await site.getByLabel('业务日期').fill('2099-01-02');
+  await click(site, '保存本页修改');
+  await site.getByTestId('v2-draft-status').getByText(/第 2 版/).waitFor();
+  const future = site.waitForEvent('dialog');
+  const submitClick = click(site, '提交财务审批');
+  const dateDialog = await future;
+  assert.match(dateDialog.message(), /未来日期（2099-01-02）/);
+  await dateDialog.dismiss();
+  await submitClick;
+  assert.equal(submitted.length, 0);
+
+  await site.goto(origin + '/v2?screen=2');
+  const longEvidence = '买电表1块65元，另买胶带2卷10元，另买螺栓3个每个2元';
+  await site.getByLabel('原话证据').fill(longEvidence);
+  await site.getByLabel('品名').fill('电表');
+  await site.getByLabel('成本').fill('65.00');
+  const expectedErrorIndex = errors.length;
+  const badCreate = site.waitForResponse((response) => response.url().endsWith('/api/v2')
+    && response.request().method() === 'POST' && response.request().postDataJSON()?.action === 'create');
+  await click(site, '生成草稿');
+  assert.equal((await badCreate).status(), 400);
+  await site.getByTestId('v2-error').getByText(/检测到原话包含多笔事项/).waitFor();
+  assert.doesNotMatch(await site.getByTestId('v2-error').innerText(), /MULTI_ITEM_REQUIRES_REVIEW/);
+  assert.equal(await site.getByLabel('原话证据').inputValue(), longEvidence);
+  await click(site, '按多事项重新提取');
+  await site.getByTestId('v2-items').waitFor();
+  const expectedErrors = errors.splice(expectedErrorIndex);
+  assert.ok(expectedErrors.includes('400 ' + origin + '/api/v2'));
+  assert.ok(expectedErrors.every((entry) => entry === '400 ' + origin + '/api/v2'
+    || /Failed to load resource:.*\b400\b/.test(entry)), JSON.stringify(expectedErrors));
+
   const db = new DatabaseSync(dbFile, { readOnly: true });
   try {
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM item_line WHERE item_name = ?').get('螺栓').count, 1);

@@ -130,11 +130,10 @@ export function Err({ e, err }) {
   const code = x.code || (typeof x === "object" && x.error) || "";
   const text = ERROR_TEXT[code];
   const raw = typeof x === "string" ? x : x.message || "";
-  const shown = text || (raw && raw !== code ? raw : ERROR_TEXT.INTERNAL);
+  const shown = text || (/[\u4e00-\u9fff]/.test(raw) ? raw : ERROR_TEXT.INTERNAL);
   return (
     <div className="error" data-testid="error">
       {shown}
-      {code && <span className="err-code">{code}</span>}
     </div>
   );
 }

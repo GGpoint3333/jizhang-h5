@@ -1,0 +1,78 @@
+import { Amount } from './LedgerTimeline';
+
+export const ledgerKinds = { purchase: '采购', reimbursement: '报销', income: '项目收款', refund: '预付退款' };
+
+export function LedgerFilters({ canSort, onApply }) {
+  const apply = (event) => {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    onApply({
+      keyword: fields.get('keyword').trim(),
+      dateFrom: fields.get('dateFrom'),
+      dateTo: fields.get('dateTo'),
+      kind: fields.get('kind'),
+      sortByAmount: fields.get('sortByAmount') === 'amount',
+    });
+  };
+  return (
+    <details className="shark-card v2-ledger-filters">
+      <summary>筛选与排序</summary>
+      <form onSubmit={apply}>
+        <label className="field"><span>关键词</span><input name="keyword" placeholder="品名、业务号、供应商" maxLength={100} /></label>
+        <div className="shark-grid">
+          <label className="field"><span>起始日期</span><input name="dateFrom" type="date" /></label>
+          <label className="field"><span>结束日期</span><input name="dateTo" type="date" /></label>
+          <label className="field"><span>业务类型筛选</span><select name="kind">
+            <option value="">全部</option>
+            {Object.entries(ledgerKinds).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </select></label>
+          <label className="field"><span>排序方式</span><select name="sortByAmount">
+            <option value="date">日期倒序</option>
+            {canSort && <option value="amount">金额降序</option>}
+          </select></label>
+        </div>
+        <div className="row">
+          <button type="submit">应用筛选</button>
+          <button type="reset" className="ghost" onClick={() => onApply({})}>清除筛选</button>
+        </div>
+      </form>
+    </details>
+  );
+}
+
+export function LedgerDetail({ detail, busy, onClose, onReverse, maskAmounts }) {
+  return (
+    <section id="v2-ledger-detail" aria-label="单据详情" className="shark-card v2-ledger-detail" data-testid="v2-ledger-detail">
+      <div className="shark-card-head"><h3>单据详情</h3><button type="button" className="ghost" onClick={onClose}>关闭详情</button></div>
+      <p>业务号 {detail.businessNo} · {detail.businessDate} · {ledgerKinds[detail.kind]}</p>
+      {detail.supplier && <p>供应商/往来方：{detail.supplier}</p>}
+      {detail.items.map((row) => (
+        <p key={row.lineIndex}>{row.item}{row.spec && ` · ${row.spec}`} · {row.quantity}{row.unit}
+          {row.recipient && ` · 签收人：${row.recipient}`}
+          {!maskAmounts && 'costCent' in row && <> · 行成本 <Amount cents={row.costCent} /></>}
+        </p>
+      ))}
+      {!maskAmounts && 'amountCent' in detail && <p>本笔收款 <Amount cents={detail.amountCent} /></p>}
+      {!maskAmounts && 'paidCent' in detail && <p>本单实付 <Amount cents={detail.paidCent} /></p>}
+      {!maskAmounts && detail.note && <p>备注：{detail.note}</p>}
+      <p>附件</p>
+      {detail.attachments?.length > 0
+        ? <ul>{detail.attachments.map((a) => <li key={a.id}><a href={`/api/v2/attachment?id=${a.id}`}>附件 #{a.id} · {a.mediaType}</a></li>)}</ul>
+        : <p className="muted">{detail.attachments ? '暂无附件' : '附件暂未载入'}</p>}
+      {!maskAmounts && detail.targetEventId && (
+        <form onSubmit={(event) => {
+          event.preventDefault();
+          const input = event.currentTarget.elements.namedItem('reason');
+          const reason = input.value.trim();
+          if (reason.length < 2) {
+            input.setCustomValidity('请填写至少两字的冲销原因。');
+            input.reportValidity();
+          } else onReverse(detail, reason);
+        }}>
+          <label className="field"><span>冲销原因（至少两字）</span><input name="reason" minLength={2} maxLength={500} required onInput={(event) => event.currentTarget.setCustomValidity('')} /></label>
+          <button className="danger" disabled={busy}>红字冲销作废</button>
+        </form>
+      )}
+    </section>
+  );
+}

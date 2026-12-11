@@ -5,6 +5,8 @@ import { purchaseQuantity } from '../../lib/v2-quantity.mjs';
 import { api, TopBar, useSession } from '../../components/shared';
 import MoneyInput from '../../components/MoneyInput';
 import AdminPanel from './_components/AdminPanel';
+import { LedgerDetail, LedgerFilters } from './_components/LedgerControls';
+import { errorMessage } from './_components/errorMessages';
 import AuditPanel from './_components/AuditPanel';
 import LedgerTimeline, { Amount, metricLabels, roleLabels } from './_components/LedgerTimeline';
 
@@ -90,6 +92,11 @@ export default function V2Page() {
   const [metric, setMetric] = useState('items');
   const [metricResult, setMetricResult] = useState(null);
   const [metricLoading, setMetricLoading] = useState(false);
+  const [filters, setFilters] = useState({});
+  const [cashRecords, setCashRecords] = useState([]);
+  const [ledgerDetail, setLedgerDetail] = useState(null);
+  const [ledgerNotice, setLedgerNotice] = useState('');
+  const detailSeq = useRef(0);
   const [factsLoaded, setFactsLoaded] = useState(false);
   const [factsLoading, setFactsLoading] = useState(false);
   const [facts, setFacts] = useState([]);
@@ -114,6 +121,10 @@ export default function V2Page() {
   const [sourceText, setSourceText] = useState('');
   const [kind, setKind] = useState('purchase');
   const [error, setError] = useState('');
+  const [reviewRequired, setReviewRequired] = useState(false);
+  const [approvalNotice, setApprovalNotice] = useState(null);
+  const accountRef = useRef(null);
+  const submitLock = useRef(false);
   const [busy, setBusy] = useState(false);
   const [question, setQuestion] = useState(null);
   const recorderRef = useRef(null);
@@ -178,6 +189,10 @@ export default function V2Page() {
     setQuestion(null);
     setDraft(null);
     setFacts([]);
+    setCashRecords([]);
+    setFilters({});
+    setLedgerDetail(null);
+    setLedgerNotice('');
     setSummary(null);
     setMetric('items');
     setMetricResult(null);
@@ -205,6 +220,8 @@ export default function V2Page() {
     setReceiptLookupKey('');
     setLostReceiptReqKey('');
     setError('');
+    setReviewRequired(false);
+    setApprovalNotice(null);
   }, [bumpCtx]);
 
   const refreshProjects = async (preferredId) => {
@@ -258,13 +275,24 @@ export default function V2Page() {
     return true;
   });
 
+  const onlyAccountId = project?.accounts.length === 1 ? project.accounts[0].id : null;
+  const needsAccount = candidate.paidCent > 0 && !candidate.accountId;
+
+  useEffect(() => {
+    if (!needsAccount || !onlyAccountId || !projectId) return;
+    setCandidate((current) => current.projectId === projectId && current.paidCent > 0 && !current.accountId
+      ? { ...current, accountId: onlyAccountId } : current);
+  }, [needsAccount, onlyAccountId, projectId]);
+
   const call = async (action, input) => {
     setBusy(true);
     setError('');
+    setReviewRequired(false);
     try {
       return await api('/api/v2', { method: 'POST', body: { action, input } });
     } catch (e) {
-      setError(e.message || String(e));
+      setError(errorMessage(e));
+      setReviewRequired(e.code === 'MULTI_ITEM_REQUIRES_REVIEW');
       throw e;
     } finally {
       setBusy(false);
@@ -300,7 +328,7 @@ export default function V2Page() {
         setProjectsLoaded(true);
       })
       .catch((e) => {
-        if (active) setError(e.message || String(e));
+        if (active) setError(errorMessage(e));
       });
     return () => { active = false; };
   }, [loaded, user?.id, isAdmin, selectProject]);
@@ -433,7 +461,7 @@ export default function V2Page() {
           }
         } catch (e) {
           if (ctxTokenRef.current === capturedCtx) {
-            setError('转写失败：' + e.message + '。已有文字仍可修改或手填。');
+            setError('转写未完成，已有文字仍可修改或手填。');
           }
         } finally {
           setMic('idle');
@@ -444,11 +472,11 @@ export default function V2Page() {
     } catch (e) {
       streamRef.current?.getTracks().forEach((t) => t.stop());
       setMic('idle');
-      setError('麦克风不可用：' + e.message + '。请继续文字输入。');
+      setError('麦克风不可用，请继续文字输入。');
     }
   };
 
-  const loadFacts = useCallback(async (pid) => {
+  const loadFacts = useCallback(async (pid, activeFilters) => {
     if (!pid) return;
     const sentCtx = ctxTokenRef.current;
     const seq = ++factsSeq.current;
@@ -457,16 +485,18 @@ export default function V2Page() {
     setFactsLoaded(false);
     setError('');
     try {
-      const result = await queryFacts(pid);
+      const result = await queryFacts(pid, 'items', { browse: true, ...activeFilters });
       if (!current()) return;
       setFacts(result.items || []);
+      setCashRecords(result.cashRecords || []);
       setDocuments(result.documents || []);
       setFactsLoaded(true);
     } catch (e) {
       if (!current()) return;
       setFacts([]);
+      setCashRecords([]);
       setDocuments([]);
-      setError(e.status === 403 ? '当前项目访问权限已被撤销或无权访问（DENIED）' : e.message);
+      setError(errorMessage(e));
     } finally {
       if (current()) setFactsLoading(false);
     }
@@ -496,7 +526,7 @@ export default function V2Page() {
       setAdjustments([]);
       setInvoices([]);
       setPrepayUndoPending([]);
-      setError(e.message);
+      setError(errorMessage(e));
     }
   }, []);
 
@@ -504,8 +534,8 @@ export default function V2Page() {
   const loadVisibleWork = showWork || showSummary;
 
   useEffect(() => {
-    if (loadVisibleFacts && projectId) loadFacts(projectId);
-  }, [loadVisibleFacts, projectId, loadFacts]);
+    if (loadVisibleFacts && projectId) loadFacts(projectId, filters);
+  }, [loadVisibleFacts, projectId, filters, loadFacts]);
 
   useEffect(() => {
     if (loadVisibleWork && projectId && canApprove) loadWork(projectId, role);
@@ -539,7 +569,7 @@ export default function V2Page() {
       const result = await queryFacts(projectId, key);
       if (current()) setMetricResult(result);
     } catch (e) {
-      if (current()) setError(e.message);
+      if (current()) setError(errorMessage(e));
     } finally {
       if (current()) setMetricLoading(false);
     }
@@ -548,7 +578,7 @@ export default function V2Page() {
   const refresh = async () => {
     if (!projectId) return;
     const sentCtx = ctxTokenRef.current;
-    const jobs = [loadFacts(projectId)];
+    const jobs = [loadFacts(projectId, filters)];
     if (canApprove) {
       jobs.push(loadWork(projectId, role));
       jobs.push(api('/api/v2', { method: 'POST', body: { action: 'openOldDocs', input: { projectId } } })
@@ -559,6 +589,56 @@ export default function V2Page() {
         .then((r) => { if (ctxTokenRef.current === sentCtx) setPrepaySources(r.sources || []); }));
     }
     await Promise.allSettled(jobs);
+  };
+
+  const applyLedgerFilters = (values) => {
+    if (values.dateFrom && values.dateTo && values.dateFrom > values.dateTo) {
+      setError('起始日期不能晚于结束日期。');
+      return;
+    }
+    detailSeq.current++;
+    setLedgerDetail(null);
+    setLedgerNotice('');
+    setFilters(Object.fromEntries(Object.entries(values).filter(([, value]) => value)));
+  };
+
+  const openLedgerDetail = async (businessNo) => {
+    const seq = ++detailSeq.current;
+    const context = ctxTokenRef.current;
+    const current = () => detailSeq.current === seq && context === ctxTokenRef.current;
+    setError('');
+    setLedgerDetail(null);
+    try {
+      const detail = await api(`/api/v2?resource=ledgerDetail&projectId=${projectId}&businessNo=${encodeURIComponent(businessNo)}`);
+      if (!current()) return;
+      setLedgerDetail(detail);
+      const result = await api(`/api/v2/attachment?docId=${detail.docId}`).catch(() => null);
+      if (current() && result) setLedgerDetail({ ...detail, attachments: result.attachments || [] });
+    } catch (e) {
+      if (current()) setError(errorMessage(e));
+    }
+  };
+
+  useEffect(() => {
+    if (ledgerDetail?.businessNo) document.getElementById('v2-ledger-detail')?.scrollIntoView({ block: 'nearest' });
+  }, [ledgerDetail?.businessNo]);
+
+  const reverseLedgerDetail = async (detail, reason) => {
+    if (!canApprove || detail.projectId !== projectId || !detail.targetEventId || busy || reason.length < 2) return;
+    const context = ctxTokenRef.current;
+    try {
+      await call(role === 'finance' ? 'requestAdjustment' : 'requestAndApprove', {
+        kind: 'reversal', projectId, targetEventId: detail.targetEventId, reason,
+        ...(detail.draftId ? { draftId: detail.draftId } : {}),
+        requestKey: crypto.randomUUID(),
+      });
+      if (ctxTokenRef.current !== context) return;
+      detailSeq.current++;
+      setLedgerDetail(null);
+      setLedgerNotice(role === 'finance' ? '已提交红字冲销申请，等待老板审批。' : '红字冲销完成，原单和审计记录已保留。');
+      await refresh();
+      if (metric !== 'items') await selectMetric(metric);
+    } catch {}
   };
 
   const set = (k, v) => setCandidate((c) => ({ ...c, [k]: v }));
@@ -652,7 +732,7 @@ export default function V2Page() {
     }
     if (remote) {
       setConflict({ local: localCand, localSource: localSrc, remote });
-      setError('版本已变化（409 VERSION），请比较本页输入与服务端版本后二选一。');
+      setError('版本已变化，请比较本页输入与服务端版本后二选一。');
     }
   };
 
@@ -697,7 +777,7 @@ export default function V2Page() {
         await syncOfflineLists(user.id, projectId);
         setError('网络失败：本页输入已保留并存入 Dexie 离线待发队列。');
       } else {
-        setError('保存失败：' + e.message);
+        setError(errorMessage(e));
       }
     }
   };
@@ -787,7 +867,7 @@ export default function V2Page() {
       setSyncKey((k) => k + 1);
       setError('');
     } catch (e) {
-      setError(e.message || String(e));
+      setError(errorMessage(e));
     }
   };
 
@@ -808,6 +888,9 @@ export default function V2Page() {
         scopeRef.current.userId !== uid
       ) {
         return;
+      }
+      if (!r.candidate?.item?.trim() || !r.candidate.quantity || !r.candidate.unit) {
+        setError('未识别出可填入的明细，请检查数量/单位或直接下方手填。');
       }
       setCandidate({ ...blank(pid), ...r.candidate, projectId: pid });
       setQuestion(r.question);
@@ -833,7 +916,7 @@ export default function V2Page() {
       const r = await api(`/api/v2?resource=myDrafts&projectId=${projectId}`);
       setOpenDrafts(r.drafts || []);
     } catch (e) {
-      setError(e.message);
+      setError(errorMessage(e));
     }
   };
 
@@ -849,6 +932,7 @@ export default function V2Page() {
       }
       selectProject(target);
       setDraft(r);
+      if (r.kind) setKind(r.kind);
       setCandidate(r.candidate);
       setSourceText(r.sourceText || '');
       setInvalidMap({});
@@ -856,27 +940,47 @@ export default function V2Page() {
       setOpenDrafts([]);
       setConflict(null);
     } catch (e) {
-      if (ctxTokenRef.current === sentCtx) setError(e.message);
+      if (ctxTokenRef.current === sentCtx) setError(errorMessage(e));
     }
   };
 
   const submit = async () => {
-    if (!draft) return;
+    if (!draft || submitLock.current) return;
+    if (needsAccount) {
+      setError('请选择付款账户');
+      accountRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      accountRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    if (candidate.businessDate > localToday()
+      && !window.confirm(`所选业务日期为未来日期（${candidate.businessDate}），确认继续吗？`)) return;
+    const sentCtx = ctxTokenRef.current;
     const requestKey = `submit-${draft.draftId}-${draft.revision}`;
+    submitLock.current = true;
+    setBusy(true);
+    let sent = false;
     try {
-      const r = await call('submit', {
-        draftId: draft.draftId,
-        expectedRevision: draft.revision,
-        requestKey,
+      const check = await api(`/api/v2?resource=recentDuplicate&id=${draft.draftId}`).catch((e) => {
+        if (e.status) throw e;
+        return null;
       });
+      if (ctxTokenRef.current !== sentCtx) return;
+      if (check?.duplicate && !window.confirm('近期已有同品名同金额记录，是否确认非重复录入？')) return;
+      sent = true;
+      const r = await call('submit', { draftId: draft.draftId, expectedRevision: draft.revision, requestKey });
+      if (ctxTokenRef.current !== sentCtx) return;
       setDraft((d) => ({ ...d, ...r }));
       await refresh();
     } catch (e) {
-      if (!e.status) {
+      if (ctxTokenRef.current !== sentCtx) return;
+      if (sent && !e.status) {
         setLostReceiptReqKey(requestKey);
         await saveReceiptPending({ requestKey, userId: user.id, projectId, draftId: draft.draftId, action: 'submit' });
         setError('提审响应中断，可用原请求标识查回。');
-      }
+      } else setError(errorMessage(e));
+    } finally {
+      submitLock.current = false;
+      setBusy(false);
     }
   };
 
@@ -899,6 +1003,7 @@ export default function V2Page() {
       if (approved) {
         setReceiptView({ ...r, requestKey, projectName: project?.name });
         setReceiptLookupKey(requestKey);
+        setApprovalNotice({ draftId: p.draftId, item: p.candidate.item, costCent: r.costCent });
       }
       setLostReceiptReqKey('');
       await clearReceiptPending(requestKey);
@@ -909,9 +1014,9 @@ export default function V2Page() {
         await saveReceiptPending({ requestKey, userId: user.id, projectId, draftId: p.draftId, action: 'decide' });
         setError('审批响应丢失，可点击“按原请求标识查回”取回回执。');
       } else if (e.code === 'VERSION') {
-        setError('草稿已被修改（VERSION），请点击“刷新待办”核对最新版本。');
+        setError('草稿已被修改，请点击“刷新待办”核对最新版本。');
       } else if (e.code === 'NEED_TARGET') {
-        setError('旧单可核销余额不足（NEED_TARGET），请重选原单或退回补正。');
+        setError('旧单可核销余额不足，请重选原单或退回补正。');
       }
     }
   };
@@ -928,7 +1033,7 @@ export default function V2Page() {
       setActiveScreen((prev) => (prev === 'all' ? 'all' : '4'));
       await clearReceiptPending(k);
     } catch (e) {
-      setError(e.status === 403 ? '已无权查看该项目回执（DENIED）' : (e.message || '查回回执失败'));
+      setError(errorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -1065,7 +1170,7 @@ export default function V2Page() {
       setAttachments(r.attachments || []);
       setAttachmentFile(null);
     } catch (e) {
-      setError(e.message || String(e));
+      setError(errorMessage(e));
     }
   };
 
@@ -1090,7 +1195,7 @@ export default function V2Page() {
           <span>当前项目 <b data-testid="v2-active-project-name">{project?.name || (projectsLoaded ? '无授权项目' : '正在加载…')}</b></span>
           <span className="shark-role-pill">{isAdmin ? '超管' : roleLabels[role] || '未授权'}</span>
         </div>
-        {showSummary && projectsLoaded && projects.length > 0 && (
+        {projectsLoaded && projects.length > 0 && (showSummary || projects.length > 1) && (
             <select
               aria-label="当前项目"
               data-testid="v2-project"
@@ -1101,7 +1206,7 @@ export default function V2Page() {
                 const next = projects.find((p) => p.id === id);
                 selectProject(next);
                 const url = new URL(window.location.href);
-                const keepScreen = url.searchParams.has('screen') || url.searchParams.has('draftId')
+                const keepScreen = screen !== '1' || url.searchParams.has('screen') || url.searchParams.has('draftId')
                   || url.hash === '#screen-2' || screen === 'all';
                 if (!keepScreen && next) setActiveScreen(defaultScreen[next.role] || '1');
                 if (next) {
@@ -1134,7 +1239,7 @@ export default function V2Page() {
       </header>
 
       {/* 五屏视图切换（G1） */}
-      <nav aria-label="五屏视图导航" className="shark-seg-nav">
+      <nav aria-label="主功能导航" className="shark-seg-nav">
         {[
           ['all', '全部'],
           ['1', '① 入口'],
@@ -1189,7 +1294,7 @@ export default function V2Page() {
             <button type="button" onClick={askEntry} disabled={!projectsLoaded || !projectId || busy || !entryQueryInput.trim()}>
               入口查询
             </button>
-            <button type="button" onClick={() => refresh()} disabled={!projectsLoaded || !projectId || busy}>
+            <button type="button" onClick={() => { if (screen === '1') setActiveScreen('5'); refresh(); }} disabled={!projectsLoaded || !projectId || busy}>
               {screen === '1' ? '查询当前项目' : '同步'}
             </button>
           </div>
@@ -1203,7 +1308,7 @@ export default function V2Page() {
 
       {error && (
         <p role="alert" data-testid="v2-error" className="shark-banner-error">
-          {error} {draft && <button type="button" onClick={reload}>重新载入草稿</button>}
+          {error} {reviewRequired && <button type="button" onClick={extract}>按多事项重新提取</button>} {draft && <button type="button" onClick={reload}>重新载入草稿</button>}
         </p>
       )}
 
@@ -1254,7 +1359,7 @@ export default function V2Page() {
               <button type="button" disabled={!projectsLoaded || !projectId || busy || !sourceText.trim()} onClick={extract}>
                 从文字提取候选
               </button>
-              <button type="button" onClick={record} disabled={!projectsLoaded || !projectId || mic === 'requesting' || mic === 'transcribing'}>
+              <button type="button" onClick={record} disabled={!asrAvailable || !projectsLoaded || !projectId || mic === 'requesting' || mic === 'transcribing'}>
                 {mic === 'recording' ? '停止录音并转写' : mic === 'transcribing' ? '正在本机转写…' : '录音一段（本机转写）'}
               </button>
               {draft && (
@@ -1390,60 +1495,6 @@ export default function V2Page() {
               </>
             )}
 
-            {quantityError && <p role="status">{quantityError}</p>}
-            {(invalidMoney || lineError) && <p role="alert">明细或金额无效，请逐项核对后保存。</p>}
-            <div className="shark-total-bar">
-              <div>
-                <small>明细成本合计</small>
-                <div className="amount-lg">{candidate.costCent == null ? '待补齐' : <Amount cents={candidate.costCent} />}</div>
-                {candidate.costCent != null && candidate.paidCent != null && (
-                  <small>新单预计应付 {formatExpectedRemaining(candidate)} 元</small>
-                )}
-              </div>
-              <div className="row">
-                {question?.field === 'items' && ((candidate.items?.length || 1) + (candidate.omittedItems?.length || 0)) >= 2 && (
-                  <button
-                    type="button"
-                    onClick={() => { if (!lineError && !invalidMoney) setQuestion(null); }}
-                    disabled={!!lineError || invalidMoney}
-                  >
-                    确认全部明细
-                  </button>
-                )}
-                {!draft ? (
-                  <button
-                    type="button"
-                    disabled={busy || !!quantityError || invalidMoney || !!lineError || !candidate.costCent || !projectId || candidate.projectId !== projectId || question?.field === 'items' || question?.field === 'projectId'}
-                    onClick={create}
-                  >
-                    生成草稿
-                  </button>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      disabled={busy || !!quantityError || invalidMoney || !!lineError || !candidate.costCent || draft.status === 'pending' || draft.status === 'approved'}
-                      onClick={save}
-                    >
-                      保存本页修改
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy || !!quantityError || invalidMoney || !!lineError || !candidate.costCent || dirty || draft.status === 'pending' || draft.status === 'approved'}
-                      onClick={submit}
-                    >
-                      提交财务审批
-                    </button>
-                    <button type="button" disabled={busy} onClick={reload}>重新加载当前草稿</button>
-                  </>
-                )}
-              </div>
-            </div>
-
-            <div className="shark-grid">
-              <input aria-label="业务日期" type="date" style={control} value={candidate.businessDate} onChange={(e) => set('businessDate', e.target.value)} />
-              <input aria-label="供应商" placeholder="供应商（未知留空）" style={control} value={candidate.supplier || ''} onChange={(e) => set('supplier', e.target.value || null)} />
-            </div>
             <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 4 }}>
               <button type="button" onClick={addLine}>增加明细</button>
               {candidate.items && (
@@ -1475,14 +1526,25 @@ export default function V2Page() {
                 </>
               )}
             </div>
+            <button type="button" className="ghost" disabled={candidate.costCent == null} onClick={() => {
+              set('paidCent', candidate.costCent);
+              setSyncKey((key) => key + 1);
+            }}>同成本</button>
             {((candidate.paidCent != null && candidate.paidCent > 0) || candidate.oldDebt) && (
-              <select aria-label="付款账户" style={control} value={candidate.accountId || ''} onChange={(e) => set('accountId', Number(e.target.value) || null)}>
+              <label className="field">
+                <span>付款账户 {candidate.paidCent > 0 && <b className="v2-required">必填</b>}</span>
+                <select ref={accountRef} aria-required={candidate.paidCent > 0} aria-label="付款账户" style={control} value={candidate.accountId || ''} onChange={(e) => set('accountId', Number(e.target.value) || null)}>
                 <option value="">选择付款账户</option>
                 {project?.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-              </select>
+                </select>
+              </label>
             )}
 
-            <label>
+            <div className="shark-grid">
+              <input aria-label="业务日期" type="date" style={control} value={candidate.businessDate} onChange={(e) => set('businessDate', e.target.value)} />
+              <input aria-label="供应商" placeholder="供应商（未知留空）" style={control} value={candidate.supplier || ''} onChange={(e) => set('supplier', e.target.value || null)} />
+            </div>
+            <label className="v2-check">
               <input
                 type="checkbox"
                 checked={!!candidate.oldDebt}
@@ -1525,7 +1587,7 @@ export default function V2Page() {
               </div>
             )}
 
-            <label>
+            <label className="v2-check">
               <input
                 type="checkbox"
                 checked={!!candidate.prepay}
@@ -1630,6 +1692,56 @@ export default function V2Page() {
               </div>
             )}
 
+            {quantityError && <p role="status">{quantityError}</p>}
+            {(invalidMoney || lineError) && <p role="alert">明细或金额无效，请逐项核对后保存。</p>}
+            <div className="shark-total-bar v2-submit-bar">
+              <div>
+                <small>明细成本合计</small>
+                <div className="amount-lg">{candidate.costCent == null ? '待补齐' : <Amount cents={candidate.costCent} />}</div>
+                {candidate.costCent != null && candidate.paidCent != null && (
+                  <small>新单预计应付 {formatExpectedRemaining(candidate)} 元</small>
+                )}
+              </div>
+              <div className="row">
+                {question?.field === 'items' && ((candidate.items?.length || 1) + (candidate.omittedItems?.length || 0)) >= 2 && (
+                  <button
+                    type="button"
+                    onClick={() => { if (!lineError && !invalidMoney) setQuestion(null); }}
+                    disabled={!!lineError || invalidMoney}
+                  >
+                    确认全部明细
+                  </button>
+                )}
+                {!draft ? (
+                  <button
+                    type="button"
+                    disabled={busy || !!quantityError || invalidMoney || !!lineError || !candidate.costCent || !projectId || candidate.projectId !== projectId || question?.field === 'items' || question?.field === 'projectId'}
+                    onClick={create}
+                  >
+                    生成草稿
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      disabled={busy || !!quantityError || invalidMoney || !!lineError || !candidate.costCent || draft.status === 'pending' || draft.status === 'approved'}
+                      onClick={save}
+                    >
+                      保存本页修改
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy || !!quantityError || invalidMoney || !!lineError || !candidate.costCent || (dirty && !needsAccount) || draft.status === 'pending' || draft.status === 'approved'}
+                      onClick={submit}
+                    >
+                      提交财务审批
+                    </button>
+                    <button type="button" disabled={busy} onClick={reload}>重新加载当前草稿</button>
+                  </>
+                )}
+              </div>
+            </div>
+
           </section>
         </section>
       ))}
@@ -1639,6 +1751,11 @@ export default function V2Page() {
         <section data-testid="screen-3" className="shark-card">
           <section data-testid="v2-pending">
             <h2>待审草稿 · {project?.name}</h2>
+            {approvalNotice && (
+              <p className="shark-notice" role="status">草稿 #{approvalNotice.draftId} · {approvalNotice.item} · <Amount cents={approvalNotice.costCent} /> · 审批过账成功
+                {' '}<button type="button" onClick={() => setActiveScreen('4')}>查看回执</button>
+              </p>
+            )}
             <button type="button" onClick={() => loadWork(projectId, role)} disabled={busy || !projectId}>刷新待办</button>
             {lostReceiptReqKey && (
               <div data-testid="v2-lost-receipt" className="shark-notice">
@@ -1701,6 +1818,7 @@ export default function V2Page() {
               >
                 <option value="prepay">预付登记</option>
                 <option value="standalone">独立付款</option>
+                <option value="income">项目收款（甲方付款）</option>
                 <option value="refund">退款登记</option>
               </select>
               {adjForm.kind === 'refund' && (
@@ -1791,6 +1909,7 @@ export default function V2Page() {
                 <b>#{a.adjustmentId} · {a.kind} · {a.status}</b>
                 {a.amountCent != null && <span> · {yuan(a.amountCent)} 元</span>}
                 {a.targetBusinessNo && <span> · 原单 {a.targetBusinessNo}</span>}
+                {(a.counterparty || a.payee) && <p>往来方：{a.counterparty || a.payee}</p>}
                 <p>原因：{a.reason}{a.selfApproved ? '（自批）' : ''}</p>
                 {a.status === 'pending' && role === 'owner' && (
                   <>
@@ -1833,7 +1952,7 @@ export default function V2Page() {
                 {receiptView.replay ? '（幂等查回）' : ''}
               </header>
               <p style={{ margin: '0 0 4px', fontSize: 13 }}>
-                请求标识：<span data-testid="v2-receipt-reqkey">{receiptView.requestKey}</span>
+                技术回执编号（仅排查用）：<span data-testid="v2-receipt-reqkey">{receiptView.requestKey}</span>
               </p>
               <p style={{ margin: '0 0 4px' }}>
                 确认成本：{yuan(receiptView.costCent)} 元 · 本单实付：<Amount cents={receiptView.paidCent} />
@@ -1860,6 +1979,10 @@ export default function V2Page() {
               <button type="button" onClick={ask} disabled={busy || !queryInput.trim() || !projectId}>提问查账</button>
               <button type="button" onClick={() => { refresh(); if (metric !== 'items') selectMetric(metric); }} disabled={busy || !projectId}>查询当前项目</button>
             </div>
+            <LedgerFilters key={projectId} canSort={canApprove} onApply={applyLedgerFilters} />
+            {ledgerNotice && <p className="shark-notice" role="status">{ledgerNotice}</p>}
+            {ledgerDetail && <LedgerDetail detail={ledgerDetail} busy={busy} maskAmounts={role === 'manager'}
+              onClose={() => { detailSeq.current++; setLedgerDetail(null); }} onReverse={reverseLedgerDetail} />}
             <nav className="row shark-metric-nav" aria-label="查账指标">
               {Object.entries(metricLabels).filter(([key]) => key === 'items' || canApprove).map(([key, label]) => (
                 <button key={key} type="button" aria-pressed={metric === key} onClick={() => selectMetric(key)}>{label}</button>
@@ -1868,6 +1991,13 @@ export default function V2Page() {
             {canApprove && metricLoading && <p role="status">正在查询{metricLabels[metric]}…<span className="shark-skeleton" aria-hidden="true" /></p>}
             {canApprove && metricResult && (
               <p className="shark-notice">{metricLabels[metric]} · <Amount cents={metricResult.totalCent} /></p>
+            )}
+            {canApprove && metric === 'cashNet' && metricResult?.inflowCent != null && (
+              <ul className="v2-cash-breakdown">
+                <li>现金流入（收款/退款回流）：{metricResult.inflowCent > 0 ? '+' : ''}<Amount cents={metricResult.inflowCent} /></li>
+                <li>现金流出（实付/预付）：<Amount cents={-metricResult.outflowCent} /></li>
+                <li>净现金（流入 − 流出）：<Amount cents={metricResult.totalCent} /></li>
+              </ul>
             )}
             {queryAnswers.map(({ text, result }, i) => (
               <article key={i} data-testid="v2-query-answer" style={{ borderTop: '1px solid #e2e8f0', paddingTop: 6, marginTop: 6 }}>
@@ -1902,10 +2032,11 @@ export default function V2Page() {
               </article>
             ))}
             {factsLoading && <p role="status">正在加载当前项目单据…<span className="shark-skeleton" aria-hidden="true" /></p>}
-            {factsLoaded && !facts.length && !documents.length && (
-              <p data-testid="v2-facts-empty" role="status" className="shark-empty">当前项目暂无已过账单据，请先在记账页提单并完成财务审批。</p>
+            {factsLoaded && !facts.length && !documents.length && !cashRecords.length && (
+              <p data-testid="v2-facts-empty" role="status" className="shark-empty">{Object.keys(filters).length ? '没有匹配的已过账单据，请调整筛选条件。' : '当前项目暂无已过账单据，请先在记账页提单并完成财务审批。'}</p>
             )}
-            <LedgerTimeline facts={facts} documents={documents} maskAmounts={role === 'manager'} />
+            <LedgerTimeline facts={facts} documents={documents} cashRecords={cashRecords} maskAmounts={role === 'manager'}
+              sortByAmount={filters.sortByAmount} onOpen={openLedgerDetail} />
             {role !== 'manager' && documents.filter((d) => 'paidCent' in d || d.settlementReferenceCent != null).map((d) => (
               <p key={d.draftId}>
                 整单 {d.businessNo} · 本单实付 <Amount cents={d.paidCent} />
@@ -1980,7 +2111,7 @@ export default function V2Page() {
                     const r = await api(`/api/v2/attachment?docId=${id}`);
                     if (ctxTokenRef.current === sentCtx) setAttachments(r.attachments || []);
                   } catch (err) {
-                    if (ctxTokenRef.current === sentCtx) setError(err.message);
+                    if (ctxTokenRef.current === sentCtx) setError(errorMessage(err));
                   }
                 }
               }}

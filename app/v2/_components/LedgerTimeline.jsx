@@ -12,45 +12,59 @@ export function Amount({ cents }) {
     : <span className="shark-money">{money(cents)} 元</span>;
 }
 
-export default function LedgerTimeline({ facts, documents, maskAmounts }) {
+export default function LedgerTimeline({ facts, documents, cashRecords = [], maskAmounts, sortByAmount, onOpen }) {
+  const rowsByNumber = (f) => f.businessNo;
+  const showRow = (f) => {
+    const isCash = f.kind === 'income' || f.kind === 'refund';
+    const name = isCash ? (f.kind === 'refund' ? '预付退款' : '项目收款') : f.item;
+    return (
+      <article className="shark-line-row" key={`${f.businessNo}/${f.lineIndex ?? 0}`}>
+        <span className="shark-cat-icon" aria-hidden="true">{name?.[0] || '料'}</span>
+        <div className="shark-line-body">
+          <button className="v2-detail-link" type="button" onClick={() => onOpen(f.businessNo)}>{name}</button>
+          {f.spec && <span className="shark-spec-pill">{f.spec}</span>}
+          <p>{isCash ? f.businessDate : `${f.quantity}${f.unit}`}{f.supplier && ` · 供应：${f.supplier}`}{f.recipient && ` · 签收：${f.recipient}`}</p>
+          <span className="shark-bizno-pill">{f.businessNo}</span>
+          {!maskAmounts && 'buyUnitCent' in f && <span className="shark-narrow"> · 进货单价 <Amount cents={f.buyUnitCent} /></span>}
+          {!maskAmounts && f.paymentAllocation === 'unallocated' && <span className="shark-state-unalloc">行实付未分摊</span>}
+        </div>
+        {!maskAmounts && 'costCent' in f && <span className="shark-amount shark-narrow">行成本 <Amount cents={f.costCent} /></span>}
+        {!maskAmounts && isCash && 'amountCent' in f && <span className="shark-amount shark-narrow"><Amount cents={f.amountCent} /></span>}
+      </article>
+    );
+  };
+  const combined = [...facts, ...cashRecords];
+  if (sortByAmount && !maskAmounts) {
+    return combined.sort((a, b) => (b.costCent ?? b.amountCent ?? -1) - (a.costCent ?? a.amountCent ?? -1)
+      || b.businessDate.localeCompare(a.businessDate)).map(showRow);
+  }
   const dates = new Map();
   const documentsByNumber = new Map(documents.map((doc) => [doc.businessNo, doc]));
-  for (const fact of facts) {
+  for (const fact of combined) {
     const date = fact.businessDate || '';
     if (!dates.has(date)) dates.set(date, []);
     dates.get(date).push(fact);
   }
 
   return [...dates.entries()].sort(([a], [b]) => b.localeCompare(a)).map(([date, rows]) => {
-    const paid = [...new Set(rows.map((f) => f.businessNo))]
+    const paid = [...new Set(rows.map(rowsByNumber))]
       .map((number) => documentsByNumber.get(number)?.paidCent)
       .filter((value) => value != null);
-    const visibleCosts = rows.map((f) => f.costCent).filter((value) => value != null);
+    const itemRows = rows.filter((row) => !row.kind);
+    const visibleCosts = itemRows.map((f) => f.costCent).filter((value) => value != null);
     return (
       <div key={date}>
         <header className="shark-day-head">
           <h3>{date || '日期未知'}</h3>
           <span>{rows.length} 行</span>
-          {!maskAmounts && visibleCosts.length === rows.length && (
+          {!maskAmounts && visibleCosts.length > 0 && visibleCosts.length === itemRows.length && (
             <span>当日成本 <Amount cents={visibleCosts.reduce((total, value) => total + value, 0)} /></span>
           )}
           {!maskAmounts && paid.length > 0 && (
             <span>已知实付 <Amount cents={paid.reduce((total, value) => total + value, 0)} /></span>
           )}
         </header>
-        {rows.map((f) => (
-          <article className="shark-line-row" key={`${f.businessNo}/${f.lineIndex ?? 0}`}>
-            <span className="shark-cat-icon" aria-hidden="true">{f.item?.[0] || '料'}</span>
-            <div className="shark-line-body">
-              <b>{f.item}</b>{f.spec && <span className="shark-spec-pill">{f.spec}</span>}
-              <p>{f.quantity}{f.unit}{f.supplier && ` · 供应：${f.supplier}`}{f.recipient && ` · 签收：${f.recipient}`}</p>
-              <span className="shark-bizno-pill">{f.businessNo}</span>
-              {!maskAmounts && 'buyUnitCent' in f && <span className="shark-narrow"> · 进货单价 <Amount cents={f.buyUnitCent} /></span>}
-              {!maskAmounts && f.paymentAllocation === 'unallocated' && <span className="shark-state-unalloc">行实付未分摊</span>}
-            </div>
-            {!maskAmounts && 'costCent' in f && <span className="shark-amount shark-narrow">行成本 <Amount cents={f.costCent} /></span>}
-          </article>
-        ))}
+        {rows.map(showRow)}
       </div>
     );
   });

@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { errorMessage } from './errorMessages';
 import { api } from '../../../components/shared';
 
 const url = '/api/v2';
@@ -34,7 +35,7 @@ export default function AdminPanel({ userId, projects, projectId, refreshProject
     let active = true;
     api(url + '?resource=users')
       .then((result) => { if (active) { setData(result); setReady(true); } })
-      .catch((err) => { if (active) setError(err.message); });
+      .catch((err) => { if (active) setError(errorMessage(err)); });
     return () => { active = false; };
   }, []);
 
@@ -69,7 +70,7 @@ export default function AdminPanel({ userId, projects, projectId, refreshProject
         setError('操作已成功，列表刷新失败，请重新打开管理页查看。');
       }
     } catch (err) {
-      setError(err.code === 'KEY_CONFLICT' ? '该编码或登录名已占用，或操作与先前请求冲突。' : err.message);
+      setError(err.code === 'KEY_CONFLICT' ? '该编码或登录名已占用，或操作与先前请求冲突。' : errorMessage(err));
     } finally {
       lock.current = false;
       setBusy(false);

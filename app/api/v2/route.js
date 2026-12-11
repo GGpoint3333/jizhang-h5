@@ -4,7 +4,7 @@ import {
   submitDraft, decideDraft, pending, factQuery, openOldDocs, myDrafts, lookupReceipt,
   requestPrepayUndo, pendingPrepayUndo, decidePrepayUndo,
   registerPayment, requestAdjustment, decideAdjustment, requestAndApprove,
-  pendingAdjustments, prepaySources,
+  pendingAdjustments, prepaySources, ledgerDetail, recentDuplicate,
 } from '@/lib/v2.mjs';
 import {
   adminCreateProject, adminCreateAccount, adminLinkAccount,
@@ -26,6 +26,10 @@ export async function GET(req) {
   const url = new URL(req.url);
   try {
     const resource = url.searchParams.get('resource');
+    if (resource === 'ledgerDetail') return json(ledgerDetail(d, user, {
+      projectId: Number(url.searchParams.get('projectId')), businessNo: url.searchParams.get('businessNo'),
+    }));
+    if (resource === 'recentDuplicate') return json(recentDuplicate(d, user, Number(url.searchParams.get('id'))));
     if (resource === 'projects') return json({ projects: projects(d, user) });
     if (resource === 'draft') return json(readDraft(d, user, { draftId: Number(url.searchParams.get('id')) }));
     if (resource === 'myDrafts') return json({ drafts: myDrafts(d, user, Number(url.searchParams.get('projectId'))) });

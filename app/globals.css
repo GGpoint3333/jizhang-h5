@@ -522,3 +522,15 @@ button.danger:hover:not(:disabled) { background: #FEE2E2; }
 [data-testid="screen-2"] .shark-card-head { margin-bottom: 3px; }
 .shark-editor-line { padding-block: 2px; }
 .shark-total-bar .row { gap: 4px; }
+
+.login-submit { width: 100%; min-height: 44px; }
+.v2-required { color: var(--danger); }
+.v2-check { display: inline-flex; align-items: center; gap: 6px; margin: 4px 12px 6px 0; }
+.shark-shell .v2-check input { margin: 0; flex-shrink: 0; }
+.v2-metric-caption { display: block; }
+.v2-cash-breakdown { margin: 6px 0 10px; padding-inline-start: 22px; }
+.v2-submit-bar { position: sticky; bottom: calc(70px + env(safe-area-inset-bottom, 0px)); z-index: 2; }
+.v2-ledger-filters { margin-top: 8px; }
+.v2-ledger-filters summary { cursor: pointer; color: var(--primary-hover); }
+.v2-detail-link { color: var(--primary-hover); background: transparent; padding: 3px 7px; }
+.v2-detail-link:hover:not(:disabled) { color: var(--primary-hover); background: var(--accent-soft); }

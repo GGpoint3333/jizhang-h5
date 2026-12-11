@@ -474,7 +474,7 @@ test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图�
   const empS2 = await empCtx.newPage();
   await empS2.goto(`${baseUrl}/v2?draftId=${seededDraftId}`);
   await empS2.getByRole('button', { name: '② 草稿' }).click();
-  await empS2.locator('[data-testid="v2-error"]').filter({ hasText: 'DENIED' }).waitFor();
+  await empS2.locator('[data-testid="v2-error"]').filter({ hasText: '无权' }).waitFor();
   await shot(empS2, 'screen2-denied');
   await empS2.close();
 
@@ -558,7 +558,7 @@ test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图�
   });
   assert.equal(clearOld.status, 200);
   await odCard.getByRole('button', { name: '审批过账' }).click();
-  await finS3.locator('[data-testid="v2-error"]').filter({ hasText: 'NEED_TARGET' }).waitFor();
+  await finS3.locator('[data-testid="v2-error"]').filter({ hasText: '旧单可核销余额不足' }).waitFor();
   await shot(finS3, 'screen3-clarify-old-target');
 
   // T-FIX-1 Real backend 409 VERSION: owner returns draft concurrently (rev 2 -> rev 3) -> stale finance click hits real VERSION
@@ -568,7 +568,7 @@ test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图�
   });
   assert.equal(concRet.status, 200);
   await odCard.getByRole('button', { name: '审批过账' }).click();
-  await finS3.locator('[data-testid="v2-error"]').filter({ hasText: 'VERSION' }).waitFor();
+  await finS3.locator('[data-testid="v2-error"]').filter({ hasText: '草稿已被修改' }).waitFor();
   await shot(finS3, 'screen3-conflict');
   await finS3.close();
 
@@ -602,7 +602,7 @@ test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图�
   // Real backend revocation -> lookupReceipt returns real 403 DENIED
   await v2(adminCtx, 'revoke', { userId: s4RevUserId, projectId: pA });
   await s4Pg.getByRole('button', { name: '查回回执' }).click();
-  await s4Pg.locator('[data-testid="v2-error"]').filter({ hasText: /DENIED|无权/ }).waitFor();
+  await s4Pg.locator('[data-testid="v2-error"]').filter({ hasText: '无权' }).waitFor();
   await shot(s4Pg, 'screen4-denied');
   await s4Pg.close();
   await s4RevCtx.close();
@@ -720,6 +720,10 @@ test('V4-NEW-2 + V4-NEW-7 + V4-NEW-8(2) Browser E2E: 屏3退款选源预付审�
   await sitePg.locator('[data-testid="v2-draft-status"]').waitFor();
   const draftTxt = await sitePg.locator('[data-testid="v2-draft-status"]').innerText();
   const draftId = Number(draftTxt.match(/#(\d+)/)[1]);
+  sitePg.once('dialog', async (dialog) => {
+    assert.match(dialog.message(), /近期已有同品名同金额记录/);
+    await dialog.accept();
+  });
   await sitePg.getByRole('button', { name: '提交财务审批' }).click();
   await sitePg.waitForFunction(() => document.querySelector('[data-testid="v2-draft-status"]')?.textContent?.includes('pending'));
   await sitePg.close();
