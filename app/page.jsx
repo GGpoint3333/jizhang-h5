@@ -32,8 +32,8 @@ function Gate() {
     setErr(null); setBusy(true);
     try {
       await api("/api/auth", { method: "POST", body: { action: needBootstrap ? "bootstrap" : "login", ...form } });
+      setForm((current) => ({ ...current, password: "" }));
       await refresh();
-      window.location.href = '/v2';
     } catch (e2) { setErr(e2); } finally { setBusy(false); }
   }
 

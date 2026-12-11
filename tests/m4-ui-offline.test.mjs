@@ -227,7 +227,7 @@ test('A01 Browser E2E: A->B 与 A->B->A 迟到响应拦截（3s delay）+ 500x88
     await route.continue().catch(() => {});
   });
 
-  await page.goto(`${baseUrl}/v2`);
+  await page.goto(`${baseUrl}/v2?screen=all`);
   await page.locator('[data-testid="v2-project"]').selectOption(String(pA));
   await page.getByLabel('原话证据').fill('买电表1块65元');
   await page.getByRole('button', { name: '从文字提取候选' }).click();

@@ -394,7 +394,7 @@ test('A05 + RG07 + RG08 + M11/M12/M15: 预付300 -> 抵扣800(payable 500) -> �
   await finPg.close();
 
   const ownerPg = await ownerCtx.newPage();
-  await ownerPg.goto(`${baseUrl}/v2`);
+  await ownerPg.goto(`${baseUrl}/v2?screen=3`);
   await ownerPg.getByRole('button', { name: '刷新待办' }).click();
   const ownerAdjCard = ownerPg.locator('[data-testid="v2-adjustments"] article').filter({ hasText: '现场零星独立付款' });
   await ownerAdjCard.waitFor();

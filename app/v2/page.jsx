@@ -4,6 +4,7 @@ import { lineCost, money, units } from '../../lib/money.mjs';
 import { purchaseQuantity } from '../../lib/v2-quantity.mjs';
 import { api, TopBar, useSession } from '../../components/shared';
 import MoneyInput from '../../components/MoneyInput';
+import AdminPanel from './_components/AdminPanel';
 import { buildCtxToken, shouldAcceptCtxResponse } from '../../lib/v2-context.mjs';
 import {
   clearDraftBuffer,
@@ -70,13 +71,15 @@ export default function V2Page() {
   const [projects, setProjects] = useState([]);
   const [projectsLoaded, setProjectsLoaded] = useState(false);
   const [projectId, setProjectId] = useState(0);
-  const [activeScreen, setActiveScreen] = useState('all'); // 'all' | '1' | '2' | '3' | '4' | '5'
+  const [activeScreen, setActiveScreen] = useState(null);
 
   const [candidate, setCandidate] = useState(blank());
   const [draft, setDraft] = useState(null);
   const [pending, setPending] = useState([]);
   const [pendingLoaded, setPendingLoaded] = useState(false);
   const [returnNotes, setReturnNotes] = useState({});
+  const [factsLoaded, setFactsLoaded] = useState(false);
+  const [factsLoading, setFactsLoading] = useState(false);
   const [facts, setFacts] = useState([]);
   const [documents, setDocuments] = useState([]);
   const [prepayUndoPending, setPrepayUndoPending] = useState([]);
@@ -109,6 +112,8 @@ export default function V2Page() {
   const ctxTokenRef = useRef(buildCtxToken({ userId: 0, sessionId: 'cur', projectId: 0, seq: 1 }));
   const scopeRef = useRef({ projectId: 0, userId: null });
   const extractSeq = useRef(0);
+  const factsSeq = useRef(0);
+  const workSeq = useRef(0);
 
   // M20 Dexie 离线状态与待发队列 / 丢失回执 / 已放弃版本
   const [outboxItems, setOutboxItems] = useState([]);
@@ -126,6 +131,11 @@ export default function V2Page() {
 
   const project = projects.find((x) => x.id === projectId);
   const role = project?.role;
+  const isAdmin = user?.role === 'admin';
+  const screen = activeScreen ?? '1';
+  const showFacts = screen === '5' || screen === 'all';
+  const canApprove = ['finance', 'owner'].includes(role);
+  const showWork = screen === '3' || screen === 'all';
   scopeRef.current = { projectId, userId: user?.id };
 
   const bumpCtx = useCallback((pid, uid = user?.id) => {
@@ -134,6 +144,57 @@ export default function V2Page() {
     ctxTokenRef.current = tok;
     return tok;
   }, [user?.id]);
+
+  const selectProject = useCallback((nextProject) => {
+    const id = nextProject?.id ?? 0;
+    if (scopeRef.current.projectId === id) return;
+    extractSeq.current++;
+    querySeq.current++;
+    conversationRef.current = null;
+    setQueryAnswers([]);
+    setEntryClarify('');
+    bumpCtx(id);
+    scopeRef.current.projectId = id;
+    setProjectId(id);
+    setKind(nextProject?.role === 'employee' ? 'reimbursement' : 'purchase');
+    setCandidate(blank(id));
+    setSourceText('');
+    setInvalidMap({});
+    setSyncKey((k) => k + 1);
+    setQuestion(null);
+    setDraft(null);
+    setFacts([]);
+    setFactsLoaded(false);
+    setFactsLoading(false);
+    setQueryInput('');
+    setEntryQueryInput('');
+    setDocuments([]);
+    setInvoices([]);
+    setAttachments([]);
+    setAttachmentDocId(0);
+    setAttachmentFile(null);
+    setUndoReason('');
+    setPending([]);
+    setPendingLoaded(false);
+    setAdjustments([]);
+    setAdjForm({ kind: 'prepay', amountCent: null, accountId: 0, payDate: localToday(), counterparty: '', reason: '', sourceCashLineId: 0, targetEventId: 0 });
+    setPrepayUndoPending([]);
+    setOldDocs([]);
+    setPrepaySources([]);
+    setOpenDrafts([]);
+    setConflict(null);
+    setReceiptView(null);
+    setReceiptLookupKey('');
+    setLostReceiptReqKey('');
+    setError('');
+  }, [bumpCtx]);
+
+  const refreshProjects = async (preferredId) => {
+    const result = await api('/api/v2?resource=projects');
+    const list = result.projects || [];
+    setProjects(list);
+    selectProject(list.find((p) => p.id === (preferredId ?? scopeRef.current.projectId)) || list[0]);
+  };
 
   const setFieldInvalid = useCallback((key, invalid) => {
     setInvalidMap((prev) => {
@@ -193,28 +254,35 @@ export default function V2Page() {
   };
 
   useEffect(() => {
-    if (!loaded || !user) return;
+    if (!loaded || !user?.id) return;
+    let active = true;
     setProjectsLoaded(false);
     api('/api/v2?resource=projects')
       .then((r) => {
+        if (!active) return;
         const list = r.projects || [];
         setProjects(list);
-        setProjectsLoaded(true);
-        if (list.length) {
-          const firstPid = list[0].id;
-          bumpCtx(firstPid, user.id);
-          setProjectId(firstPid);
-          setCandidate(blank(firstPid));
-          setKind(list[0].role === 'employee' ? 'reimbursement' : 'purchase');
+        selectProject(list[0]);
+        const params = new URLSearchParams(window.location.search);
+        const did = Number(params.get('draftId'));
+        const explicit = params.get('screen');
+        const defaults = { employee: '2', site: '2', finance: '3', manager: '5', owner: '5' };
+        if (Number.isSafeInteger(did) && did > 0) {
+          setActiveScreen('2');
         } else {
-          setProjectId(0);
+          const allowed = ['all', '1', '2', '3', '4', '5', ...(isAdmin ? ['admin'] : [])];
+          const initial = allowed.includes(explicit) ? explicit
+            : list.length ? defaults[list[0].role] || '1'
+              : isAdmin ? 'admin' : '1';
+          setActiveScreen((current) => current ?? initial);
         }
+        setProjectsLoaded(true);
       })
       .catch((e) => {
-        setProjectsLoaded(true);
-        setError(e.message || String(e));
+        if (active) setError(e.message || String(e));
       });
-  }, [loaded, user?.id, bumpCtx]);
+    return () => { active = false; };
+  }, [loaded, user?.id, isAdmin, selectProject]);
 
   // 加载可用预付款源与未付原单列表（M14 PrepaySource / OpenOldDoc DTO）
   useEffect(() => {
@@ -340,45 +408,82 @@ export default function V2Page() {
     }
   };
 
-  const refresh = async (pid = projectId) => {
+  const loadFacts = useCallback(async (pid) => {
     if (!pid) return;
     const sentCtx = ctxTokenRef.current;
+    const seq = ++factsSeq.current;
+    const current = () => ctxTokenRef.current === sentCtx && factsSeq.current === seq;
+    setFactsLoading(true);
+    setFactsLoaded(false);
+    setError('');
     try {
-      const q = await call('query', { projectId: pid, metric: 'items', item: null });
-      if (ctxTokenRef.current !== sentCtx) return;
-      setFacts(q.items || []);
-      setDocuments(q.documents || []);
-      const pRole = projects.find((p) => p.id === pid)?.role;
-      if (['owner', 'finance', 'site', 'employee'].includes(pRole)) {
-        const ps = await api(`/api/v2?resource=prepaySources&projectId=${pid}`);
-        if (ctxTokenRef.current !== sentCtx) return;
-        setPrepaySources(ps.sources || []);
-      }
-      if (['finance', 'owner'].includes(pRole)) {
-        const r = await api(`/api/v2?resource=pending&projectId=${pid}`);
-        if (ctxTokenRef.current !== sentCtx) return;
-        setPending(r.drafts || []);
-        setPendingLoaded(true);
-        const adj = await api(`/api/v2?resource=adjustments&projectId=${pid}`);
-        if (ctxTokenRef.current !== sentCtx) return;
-        setAdjustments(adj.adjustments || []);
-        const od = await api('/api/v2', { method: 'POST', body: { action: 'openOldDocs', input: { projectId: pid } } });
-        if (ctxTokenRef.current !== sentCtx) return;
-        setOldDocs(od.docs || []);
-        if (pRole === 'owner') {
-          const u = await api(`/api/v2?resource=prepayUndoPending&projectId=${pid}`);
-          if (ctxTokenRef.current !== sentCtx) return;
-          setPrepayUndoPending(u.requests || []);
-        }
-        const inv = await api(`/api/v2?resource=invoices&projectId=${pid}`);
-        if (ctxTokenRef.current !== sentCtx) return;
-        setInvoices(inv.invoices || []);
-      }
+      const result = await api('/api/v2', {
+        method: 'POST', body: { action: 'query', input: { projectId: pid, metric: 'items', item: null } },
+      });
+      if (!current()) return;
+      setFacts(result.items || []);
+      setDocuments(result.documents || []);
+      setFactsLoaded(true);
     } catch (e) {
-      if (e.status === 403) {
-        setError('当前项目访问权限已被撤销或无权访问（DENIED）');
-      }
+      if (!current()) return;
+      setFacts([]);
+      setDocuments([]);
+      setError(e.status === 403 ? '当前项目访问权限已被撤销或无权访问（DENIED）' : e.message);
+    } finally {
+      if (current()) setFactsLoading(false);
     }
+  }, []);
+
+  const loadWork = useCallback(async (pid, projectRole) => {
+    const sentCtx = ctxTokenRef.current;
+    const seq = ++workSeq.current;
+    const current = () => ctxTokenRef.current === sentCtx && workSeq.current === seq;
+    setPendingLoaded(false);
+    try {
+      const [drafts, adj, inv, undo] = await Promise.all([
+        api(`/api/v2?resource=pending&projectId=${pid}`),
+        api(`/api/v2?resource=adjustments&projectId=${pid}`),
+        api(`/api/v2?resource=invoices&projectId=${pid}`),
+        projectRole === 'owner' ? api(`/api/v2?resource=prepayUndoPending&projectId=${pid}`) : null,
+      ]);
+      if (!current()) return;
+      setPending(drafts.drafts || []);
+      setAdjustments(adj.adjustments || []);
+      setInvoices(inv.invoices || []);
+      setPrepayUndoPending(undo?.requests || []);
+      setPendingLoaded(true);
+    } catch (e) {
+      if (!current()) return;
+      setPending([]);
+      setAdjustments([]);
+      setInvoices([]);
+      setPrepayUndoPending([]);
+      setError(e.message);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (showFacts && projectId) loadFacts(projectId);
+  }, [showFacts, projectId, loadFacts]);
+
+  useEffect(() => {
+    if (showWork && projectId && canApprove) loadWork(projectId, role);
+  }, [showWork, projectId, canApprove, role, loadWork]);
+
+  const refresh = async () => {
+    if (!projectId) return;
+    const sentCtx = ctxTokenRef.current;
+    const jobs = [loadFacts(projectId)];
+    if (canApprove) {
+      jobs.push(loadWork(projectId, role));
+      jobs.push(api('/api/v2', { method: 'POST', body: { action: 'openOldDocs', input: { projectId } } })
+        .then((r) => { if (ctxTokenRef.current === sentCtx) setOldDocs(r.docs || []); }));
+    }
+    if (['owner', 'finance', 'site', 'employee'].includes(role)) {
+      jobs.push(api(`/api/v2?resource=prepaySources&projectId=${projectId}`)
+        .then((r) => { if (ctxTokenRef.current === sentCtx) setPrepaySources(r.sources || []); }));
+    }
+    await Promise.allSettled(jobs);
   };
 
   const set = (k, v) => setCandidate((c) => ({ ...c, [k]: v }));
@@ -658,8 +763,16 @@ export default function V2Page() {
   };
 
   const openMine = async (id) => {
+    const sentCtx = ctxTokenRef.current;
     try {
       const r = await api(`/api/v2?resource=draft&id=${id}`);
+      if (ctxTokenRef.current !== sentCtx) return;
+      const target = projects.find((p) => p.id === r.candidate?.projectId);
+      if (!target) {
+        setError('该草稿不在当前授权项目中。');
+        return;
+      }
+      selectProject(target);
       setDraft(r);
       setCandidate(r.candidate);
       setSourceText(r.sourceText || '');
@@ -668,7 +781,7 @@ export default function V2Page() {
       setOpenDrafts([]);
       setConflict(null);
     } catch (e) {
-      setError(e.message);
+      if (ctxTokenRef.current === sentCtx) setError(e.message);
     }
   };
 
@@ -883,10 +996,10 @@ export default function V2Page() {
 
   if (!loaded) return <p>正在加载账号…</p>;
   if (!user) return <p>请先登录，再打开 v2。</p>;
-  const control = { width: '100%', minHeight: 32, fontSize: 14, marginBottom: 4, boxSizing: 'border-box' };
+  const control = { width: '100%', minWidth: 0, minHeight: 40, fontSize: 16, padding: '8px 10px', marginBottom: 4, boxSizing: 'border-box' };
   const compactCard = { border: '1px solid #cbd5e1', borderRadius: 6, padding: 6, marginBottom: 6 };
-  const twoCol = { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 };
-  const show = (s) => activeScreen === 'all' || activeScreen === s;
+  const twoCol = { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 6 };
+  const show = (s) => screen === 'all' || screen === s;
 
   const formatExpectedRemaining = (c) => {
     let rem = c.costCent;
@@ -896,7 +1009,7 @@ export default function V2Page() {
   };
 
   return (
-    <main style={{ maxWidth: 500, margin: 'auto', padding: 6 }} data-testid="v2-page">
+    <main style={{ maxWidth: 500, margin: 'auto', padding: 6, overflowWrap: 'anywhere' }} data-testid="v2-page">
       <TopBar title={`工程记账 v2 · ${project?.name || '项目加载中'}`} />
 
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13, marginBottom: 4 }}>
@@ -915,17 +1028,19 @@ export default function V2Page() {
           ['3', '③ 待办'],
           ['4', '④ 回执'],
           ['5', '⑤ 查账'],
+          ...(isAdmin ? [['admin', '⑥ 管理']] : []),
         ].map(([k, label]) => (
           <button
             key={k}
             type="button"
+            aria-pressed={screen === k}
             onClick={() => setActiveScreen(k)}
             style={{
               padding: '3px 7px',
               fontSize: 12,
-              fontWeight: activeScreen === k ? 700 : 400,
-              background: activeScreen === k ? '#1e293b' : '#f1f5f9',
-              color: activeScreen === k ? '#fff' : '#0f172a',
+              fontWeight: screen === k ? 700 : 400,
+              background: screen === k ? '#1e293b' : '#f1f5f9',
+              color: screen === k ? '#fff' : '#0f172a',
               border: '1px solid #cbd5e1',
               borderRadius: 4,
             }}
@@ -935,13 +1050,24 @@ export default function V2Page() {
         ))}
       </nav>
 
+      {isAdmin && projectsLoaded && !projects.length && (
+        <section data-testid="v2-empty-admin-guide" style={compactCard}>
+          <p>当前尚无项目，请先创建首个项目与资金账户。</p>
+          {screen !== 'admin' && <button type="button" onClick={() => setActiveScreen('admin')}>前往 ⑥ 管理</button>}
+        </section>
+      )}
+
+      {isAdmin && screen === 'admin' && (
+        <AdminPanel userId={user.id} projects={projects} projectId={projectId} refreshProjects={refreshProjects} />
+      )}
+
       {/* 屏①：项目选择与入口 */}
       {show('1') && (
         <section data-testid="screen-1" style={compactCard}>
           {!projectsLoaded ? (
             <p data-testid="v2-s1-loading" role="status">正在加载授权项目，记账与查账已禁用…</p>
           ) : projects.length === 0 ? (
-            <p data-testid="v2-no-projects" role="status">暂无已授权项目，请联系管理员分配。</p>
+            <p data-testid="v2-no-projects" role="status">{isAdmin ? '请在管理页创建项目。' : '当前账号尚未分配项目权限，请联系管理员在管理页为您授权。'}</p>
           ) : (
             <select
               aria-label="当前项目"
@@ -950,38 +1076,7 @@ export default function V2Page() {
               value={projectId}
               onChange={(e) => {
                 const id = Number(e.target.value);
-                extractSeq.current++;
-                querySeq.current++;
-                conversationRef.current = null;
-                setQueryAnswers([]);
-                setEntryClarify('');
-                bumpCtx(id, user.id);
-                scopeRef.current.projectId = id;
-                setProjectId(id);
-                setKind(projects.find((p) => p.id === id)?.role === 'employee' ? 'reimbursement' : 'purchase');
-                setCandidate(blank(id));
-                setSourceText('');
-                setInvalidMap({});
-                setSyncKey((k) => k + 1);
-                setQuestion(null);
-                setDraft(null);
-                setFacts([]);
-                setDocuments([]);
-                setInvoices([]);
-                setAttachments([]);
-                setAttachmentDocId(0);
-                setAttachmentFile(null);
-                setUndoReason('');
-                setPending([]);
-                setPendingLoaded(false);
-                setAdjustments([]);
-                setAdjForm({ kind: 'prepay', amountCent: null, accountId: 0, payDate: localToday(), counterparty: '', reason: '', sourceCashLineId: 0, targetEventId: 0 });
-                setPrepayUndoPending([]);
-                setOldDocs([]);
-                setPrepaySources([]);
-                setOpenDrafts([]);
-                setConflict(null);
-                setError('');
+                selectProject(projects.find((p) => p.id === id));
               }}
             >
               {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
@@ -1003,7 +1098,7 @@ export default function V2Page() {
               入口查询
             </button>
             <button type="button" onClick={() => refresh()} disabled={!projectsLoaded || !projectId || busy}>
-              {activeScreen === '1' ? '查询当前项目' : '同步'}
+              {screen === '1' ? '查询当前项目' : '同步'}
             </button>
           </div>
           {entryClarify && (
@@ -1027,7 +1122,10 @@ export default function V2Page() {
           <p data-testid="v2-draft-denied" role="status">
             当前角色（{role || '未授权'}）无建单/改单权限；仅现场、员工、老板或超管可录入草稿。
           </p>
-          <button type="button" disabled>从文字提取候选</button>
+          <div className="row">
+            {role === 'finance' && <button type="button" onClick={() => setActiveScreen('3')}>前往 ③ 待办审批</button>}
+            {['finance', 'manager'].includes(role) && <button type="button" onClick={() => setActiveScreen('5')}>前往 ⑤ 查账</button>}
+          </div>
         </section>
       ) : (
         <section data-testid="screen-2" style={compactCard}>
@@ -1445,14 +1543,14 @@ export default function V2Page() {
         <section data-testid="screen-3" style={compactCard}>
           <section data-testid="v2-pending">
             <h2>待审草稿 · {project?.name}</h2>
-            <button type="button" onClick={() => refresh()} disabled={busy || !projectId}>刷新待办</button>
+            <button type="button" onClick={() => loadWork(projectId, role)} disabled={busy || !projectId}>刷新待办</button>
             {lostReceiptReqKey && (
               <div data-testid="v2-lost-receipt" style={{ border: '1px solid #d97706', background: '#fffbeb', padding: 8, marginTop: 6 }}>
                 <p style={{ margin: '0 0 4px' }}>操作响应可能已丢失（requestKey：{lostReceiptReqKey}）</p>
                 <button type="button" onClick={() => lookupReceiptByKey(lostReceiptReqKey)}>按原请求标识查回</button>
               </div>
             )}
-            {pending.length === 0 && (
+            {pendingLoaded && pending.length === 0 && (
               <p data-testid="v2-pending-empty" role="status">当前无待审草稿。</p>
             )}
             {pending.map((p) => (
@@ -1610,7 +1708,13 @@ export default function V2Page() {
       )}
 
       {/* 屏④：回执与按原请求标识查回 */}
-      {show('4') && (
+      {show('4') && role === 'manager' && (
+        <section data-testid="screen-4" style={compactCard}>
+          <h2>正式回执 · {project?.name}</h2>
+          <p>请在查账页查看已授权的单据。</p>
+        </section>
+      )}
+      {show('4') && role !== 'manager' && (
         <section data-testid="screen-4" style={compactCard}>
           <h2>正式回执 · {project?.name || '未选项目'}</h2>
           <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
@@ -1664,18 +1768,18 @@ export default function V2Page() {
                   <p>{result.question}</p>
                 ) : result.status === 'missing' ? (
                   <p>未查到 {result.item || ''}</p>
-                ) : result.metric === 'costAndCash' ? (
+                ) : result.metric === 'costAndCash' && role !== 'manager' ? (
                   <p>新增成本 {yuan(result.costCent)} 元 · 现金流出 {yuan(result.cashOutflowCent)} 元</p>
                 ) : (
                   <>
-                    <p>品名 {result.item} · 指标 {result.metric === 'buyUnit' ? '进货单价' : result.metric === 'settleUnit' ? '结算参考' : result.metric === 'ownPaid' ? '本单实付' : '行成本'}</p>
+                    <p>品名 {result.item}{role !== 'manager' && <> · 指标 {result.metric === 'buyUnit' ? '进货单价' : result.metric === 'settleUnit' ? '结算参考' : result.metric === 'ownPaid' ? '本单实付' : '行成本'}</>}</p>
                     {result.rows?.map((r, j) => (
                       <p key={j}>
                         {r.businessNo} · {r.item} {r.quantity}{r.unit}
-                        {result.metric === 'buyUnit' && 'buyUnitCent' in r && <span> · 进货单价 {r.buyUnitCent == null ? '未知' : yuan(r.buyUnitCent) + ' 元'}</span>}
-                        {result.metric === 'settleUnit' && 'settlementReferenceCent' in r && <span> · 参考额 {r.settlementReferenceCent == null ? '未知' : yuan(r.settlementReferenceCent) + ' 元'}</span>}
-                        {result.metric === 'cost' && 'costCent' in r && <span> · 行成本 {yuan(r.costCent)} 元</span>}
-                        {r.paymentAllocation === 'unallocated' && <span> · 行实付未分摊</span>}
+                        {role !== 'manager' && result.metric === 'buyUnit' && 'buyUnitCent' in r && <span> · 进货单价 {r.buyUnitCent == null ? '未知' : yuan(r.buyUnitCent) + ' 元'}</span>}
+                        {role !== 'manager' && result.metric === 'settleUnit' && 'settlementReferenceCent' in r && <span> · 参考额 {r.settlementReferenceCent == null ? '未知' : yuan(r.settlementReferenceCent) + ' 元'}</span>}
+                        {role !== 'manager' && result.metric === 'cost' && 'costCent' in r && <span> · 行成本 {yuan(r.costCent)} 元</span>}
+                        {role !== 'manager' && r.paymentAllocation === 'unallocated' && <span> · 行实付未分摊</span>}
                       </p>
                     ))}
                     {role !== 'manager' && result.documents?.filter((d) => 'paidCent' in d || d.settlementReferenceCent != null).map((d) => (
@@ -1684,11 +1788,15 @@ export default function V2Page() {
                         {d.settlementReferenceCent != null && <span> · 整单结算参考 {yuan(d.settlementReferenceCent)} 元</span>}
                       </p>
                     ))}
-                    {result.note && <p>{result.note}</p>}
+                    {role !== 'manager' && result.note && <p>{result.note}</p>}
                   </>
                 )}
               </article>
             ))}
+            {factsLoading && <p role="status">正在加载当前项目单据…</p>}
+            {factsLoaded && !facts.length && !documents.length && (
+              <p data-testid="v2-facts-empty" role="status">当前项目暂无已过账单据，请先在记账页提单并完成财务审批。</p>
+            )}
             {facts.map((f) => (
               <article key={`${f.id}/${f.lineIndex ?? 0}`}>
                 <b>{f.item}</b>{f.spec ? `（${f.spec}）` : ''} · {f.quantity}{f.unit} · {f.businessNo}
@@ -1764,12 +1872,14 @@ export default function V2Page() {
               onChange={async (e) => {
                 const id = Number(e.target.value);
                 setAttachmentDocId(id);
+                setAttachments([]);
                 if (id) {
+                  const sentCtx = ctxTokenRef.current;
                   try {
                     const r = await api(`/api/v2/attachment?docId=${id}`);
-                    setAttachments(r.attachments || []);
+                    if (ctxTokenRef.current === sentCtx) setAttachments(r.attachments || []);
                   } catch (err) {
-                    setError(err.message);
+                    if (ctxTokenRef.current === sentCtx) setError(err.message);
                   }
                 }
               }}
