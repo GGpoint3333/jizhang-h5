@@ -157,6 +157,11 @@ export default function V2Page() {
   const role = project?.role;
   const isAdmin = user?.role === 'admin';
   const screen = activeScreen ?? '1';
+
+  // 切屏后回到顶部：内容变短时浏览器不会自动收缩滚动量，避免顶部项目名滚出视口（A01）
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+  }, [screen]);
   const showFacts = screen === '5' || screen === 'all';
   const canApprove = ['finance', 'owner'].includes(role);
   const showWork = screen === '3' || screen === 'all';
