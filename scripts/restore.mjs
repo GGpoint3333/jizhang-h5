@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { assertSupportedNodeVersion } from '../lib/node-runtime.mjs';
 import { openDb } from '../lib/db.mjs';
 import { applyMigrations } from '../lib/auth.mjs';
 import {
@@ -141,6 +142,7 @@ function dispatchReplay(db, entry, logged) {
 }
 
 export function restoreSnapshot({ snapshotFile, dbFile }) {
+  assertSupportedNodeVersion();
   if (!snapshotFile || !existsSync(snapshotFile)) {
     throw new Error(`SNAPSHOT_NOT_FOUND:${snapshotFile}`);
   }

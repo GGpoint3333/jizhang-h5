@@ -1,6 +1,9 @@
 import { join } from 'node:path';
+import { assertSupportedNodeVersion } from '../lib/node-runtime.mjs';
 import { openDb } from '../lib/db.mjs';
 import { initHwmFromDb } from '../lib/v2-store.mjs';
+
+assertSupportedNodeVersion();
 
 const args = process.argv.slice(2);
 let dbFile = process.env.JIZHANG_DB || join(process.cwd(), 'data', 'jizhang.db');
