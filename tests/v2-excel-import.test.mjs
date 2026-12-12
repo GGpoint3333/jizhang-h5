@@ -14,13 +14,13 @@ import { previewImport, editImportRow, commitImport, getImportBatch, rollbackImp
 import { restoreSnapshot } from '../scripts/restore.mjs';
 import { assertLedgerInvariants } from '../scripts/lib/invariants.mjs';
 
-function fixture(t, legacy = false) {
+function fixture(t, legacyVersion = null) {
   const db = openDb(':memory:');
   t.after(() => db.close());
   initSchema(db);
-  if (legacy) {
+  if (legacyVersion != null) {
     const dir = new URL('../db/migrations/', import.meta.url);
-    for (const file of readdirSync(dir).filter((f) => /^\d{3}_.*\.sql$/.test(f) && Number(f.slice(0,3)) <= 33).sort()) {
+    for (const file of readdirSync(dir).filter((f) => /^\d{3}_.*\.sql$/.test(f) && Number(f.slice(0,3)) <= legacyVersion).sort()) {
       tx(db, () => {
         db.exec(readFileSync(new URL(file, dir), 'utf8'));
         db.prepare('INSERT OR IGNORE INTO schema_migration(version,name) VALUES(?,?)').run(Number(file.slice(0,3)), file);
@@ -53,7 +53,7 @@ const row = (item, options = {}) => [
 ];
 
 test('034 从 033 原子升级，保留项目与类别并可安全重跑', (t) => {
-  const { db } = fixture(t, true);
+  const { db } = fixture(t, 33);
   const before = db.prepare('SELECT * FROM category ORDER BY id').all();
   assert.equal(db.prepare('SELECT MAX(version) AS n FROM schema_migration').get().n, 33);
   const sql = readFileSync(new URL('../db/migrations/034_v21_excel_import.sql', import.meta.url), 'utf8');
@@ -64,7 +64,7 @@ test('034 从 033 原子升级，保留项目与类别并可安全重跑', (t) =
   assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='v2_import_batch'").get(), undefined);
   applyMigrations(db);
   applyMigrations(db);
-  assert.equal(db.prepare('SELECT MAX(version) AS n FROM schema_migration').get().n, 34);
+  assert.equal(db.prepare('SELECT version FROM schema_migration WHERE version=34').get().version, 34);
   assert.deepEqual(db.prepare('SELECT * FROM category ORDER BY id').all(), before);
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
 });
@@ -182,4 +182,32 @@ test('Excel 文件库的预检、修正、确认可从全量快照和日志恢�
   } finally {
     restored.close();
   }
+});
+
+test('035 从 034 增量升级与事务回滚，既有模型和查账信息保留', (t) => {
+  const { db, admin, projectId } = fixture(t, 34);
+  db.prepare("UPDATE model_config SET endpoint=?,api_key_ref=?,model_version=? WHERE id=1")
+    .run('https://example.com/v1', 'JIZHANG_LLM_API_KEY', 'synthetic-model');
+  db.prepare("INSERT INTO v2_query_context(user_id,conversation_id,project_id,item) VALUES(?,?,?,?)")
+    .run(admin.id, 'synthetic-035', projectId, '合成品名');
+  const oldConfig = db.prepare('SELECT enabled,endpoint,api_key_ref,model_version FROM model_config').get();
+  const sql = readFileSync(new URL('../db/migrations/035_v21_llm_and_query.sql', import.meta.url), 'utf8');
+  assert.throws(() => tx(db, () => {
+    db.exec(sql);
+    throw new Error('synthetic rollback');
+  }), /synthetic rollback/);
+  assert.equal(db.prepare("SELECT 1 FROM pragma_table_info('model_config') WHERE name='timeout_ms'").get(), undefined);
+  assert.equal(db.prepare('SELECT MAX(version) AS n FROM schema_migration').get().n, 34);
+  applyMigrations(db);
+  applyMigrations(db);
+  assert.equal(db.prepare('SELECT MAX(version) AS n FROM schema_migration').get().n, 35);
+  assert.deepEqual(db.prepare('SELECT enabled,endpoint,api_key_ref,model_version FROM model_config').get(), oldConfig);
+  assert.deepEqual({ ...db.prepare('SELECT provider_type,timeout_ms FROM model_config').get() },
+    { provider_type: 'openai_compatible', timeout_ms: 5000 });
+  assert.deepEqual({ ...db.prepare('SELECT item,intent_json,confirmed_at FROM v2_query_context').get() },
+    { item: '合成品名', intent_json: null, confirmed_at: null });
+  assert.throws(() => db.exec('UPDATE model_config SET timeout_ms=5001'), /CHECK/);
+  assert.throws(() => db.exec("UPDATE v2_query_context SET intent_json='invalid'"), /CHECK/);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
 });

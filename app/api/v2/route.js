@@ -17,6 +17,8 @@ import { queryText } from '@/lib/v2-query.mjs';
 import { v2Invoices, v2SaveInvoice } from '@/lib/v2-invoice.mjs';
 import { getImportBatch, editImportRow, commitImport, rollbackImport } from '@/lib/v2-excel-import.mjs';
 
+import { readModelConfig, saveModelConfig, testModelConfig } from '@/lib/v2-model-config.mjs';
+
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
@@ -27,6 +29,7 @@ export async function GET(req) {
   const url = new URL(req.url);
   try {
     const resource = url.searchParams.get('resource');
+    if (resource === 'modelConfig') return json(readModelConfig(d, user), 200, { 'cache-control': 'no-store' });
     if (resource === 'importBatch') return json(getImportBatch(d, user, {
       projectId: Number(url.searchParams.get('projectId')), batchId: Number(url.searchParams.get('batchId')),
     }));
@@ -63,6 +66,8 @@ export async function POST(req) {
   const b = await body(req);
   try {
     switch (b.action) {
+      case 'saveModelConfig': return json(await saveModelConfig(d, user, b.input), 200, { 'cache-control': 'no-store' });
+      case 'testModelConfig': return json(await testModelConfig(d, user), 200, { 'cache-control': 'no-store' });
       case 'editImportRow': return json(editImportRow(d, user, b.input));
       case 'commitImport': return json(commitImport(d, user, b.input));
       case 'rollbackImport': return json(rollbackImport(d, user, b.input));
@@ -109,6 +114,13 @@ export async function POST(req) {
       default: return json({ error: 'BAD_ACTION' }, 400);
     }
   } catch (e) {
+    if (['saveModelConfig', 'testModelConfig'].includes(b?.action)) {
+      const allowed = ['BAD_INPUT', 'DENIED', 'KEY_CONFLICT', 'VERSION', 'INVALID_ENDPOINT',
+        'KEY_REQUIRED_ON_ENDPOINT_CHANGE', 'MODEL_KEY_REQUIRED', 'MODEL_KEY_READ_ONLY',
+        'MODEL_SECRET_PATH', 'MODEL_TEST_FAILED', 'MODEL_TEST_TIMEOUT'];
+      const code = allowed.includes(e.code) ? e.code : 'INTERNAL';
+      return fail(Object.assign(new Error(code), { code }), req, user, 'v2:modelConfig');
+    }
     const pid = Number(b?.input?.projectId ?? b?.input?.candidate?.projectId);
     return fail(e, req, user, `v2:${b.action || 'unknown'}`, {
       projectId: Number.isSafeInteger(pid) && pid > 0 ? pid : null,

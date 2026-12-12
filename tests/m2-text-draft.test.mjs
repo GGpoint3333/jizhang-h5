@@ -709,3 +709,28 @@ test('P1-3 Browser E2E: 财务上传工作簿、修正本行、并确认批次�
     await p.close();
   }
 });
+
+test('P2-1 Browser E2E: 仅超管看见模型配置，接口拒绝越权和非公网地址', async () => {
+  const page = await adminCtx.newPage();
+  try {
+    await page.goto(`${baseUrl}/v2?screen=admin`);
+    const panel = page.getByTestId('v2-model-config');
+    await panel.getByText('大模型配置', { exact: true }).click();
+    await panel.getByLabel('Base URL').waitFor();
+    assert.equal(await panel.getByLabel('API Key').getAttribute('type'), 'password');
+    assert.equal(await panel.getByLabel('超时（毫秒）').getAttribute('max'), '5000');
+    assert.equal(await panel.getByRole('button', { name: '测试已保存配置' }).isDisabled(), true);
+    await panel.getByLabel('Base URL').fill('https://127.0.0.1/v1');
+    await panel.getByLabel('模型名称').fill('synthetic');
+    await panel.getByLabel('API Key').fill('synthetic-input-only');
+    await panel.getByRole('button', { name: '保存模型配置' }).click();
+    await panel.getByText('请输入可公开访问的 HTTPS Base URL。', { exact: true }).waitFor();
+    const denied = await ownerCtx.request.get(`${baseUrl}/api/v2?resource=modelConfig`);
+    assert.equal(denied.status(), 403);
+    assert.equal((await v2(finCtx, 'testModelConfig', {})).status, 403);
+    const resp = await adminCtx.request.get(`${baseUrl}/api/v2?resource=modelConfig`);
+    assert.equal(resp.status(), 200);
+    assert.equal(resp.headers()['cache-control'], 'no-store');
+    assert.equal((await resp.json()).hasKey, false);
+  } finally { await page.close(); }
+});

@@ -15,9 +15,12 @@
     "init:hwm": "node scripts/init-hwm.mjs"
   },
   "dependencies": {
+    "@ai-sdk/openai-compatible": "2.0.96",
     "@casl/ability": "6.8.4",
+    "ai": "6.0.347",
     "dexie": "4.4.7",
     "exceljs": "4.4.0",
+    "ipaddr.js": "2.2.0",
     "next": "15.5.29",
     "nzh": "1.0.14",
     "react": "19.3.1",

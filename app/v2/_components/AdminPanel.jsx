@@ -23,6 +23,8 @@ const messages = {
   createUser: '用户已创建', resetPassword: '密码已重置', grant: '项目授权已保存', revoke: '项目授权已收回',
 };
 
+import ModelConfigPanel from './ModelConfigPanel';
+
 export default function AdminPanel({ userId, projects, projectId, refreshProjects }) {
   const [data, setData] = useState(empty);
   const [ready, setReady] = useState(false);
@@ -92,6 +94,7 @@ export default function AdminPanel({ userId, projects, projectId, refreshProject
 
   return (
     <section data-testid="screen-admin" aria-label="基础管理">
+      <ModelConfigPanel />
       <h2>基础管理</h2>
       {notice && <p role="status" className="shark-notice">{notice}</p>}
       {error && <p className="error" role="alert">{error}</p>}
