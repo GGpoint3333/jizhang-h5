@@ -445,7 +445,7 @@ test('A02 Browser E2E: 多行文字提取“买电表1块65元，另买胶带2�
 
   await sitePage.getByRole('button', { name: '提交财务审批' }).click();
   await sitePage.waitForFunction(
-    () => document.querySelector('[data-testid="v2-draft-status"]')?.textContent?.includes('pending')
+    () => document.querySelector('[data-testid="v2-draft-status"]')?.textContent?.includes('待审批')
   );
   await sitePage.close();
 
@@ -523,7 +523,7 @@ test('A03 Browser E2E: 逐键 12.34 (第2项/旧欠/预付) 过账7734分 + reex
   // 2) Reextract the same draft to "一块水表88元" -> 1 line 8800 cent, source_revision_count = 1
   sitePage.once('dialog', (d) => d.accept());
   await sitePage.getByLabel('原话证据').fill('一块水表88元');
-  await sitePage.getByRole('button', { name: '从文字提取候选' }).click();
+  await sitePage.getByRole('button', { name: '重新提取当前草稿' }).click();
   await sitePage.waitForFunction(() => document.querySelector('[aria-label="品名"]')?.value === '水表');
   assert.equal(await sitePage.getByLabel('成本').inputValue(), '88.00');
   await sitePage.getByRole('button', { name: '保存本页修改' }).click();
@@ -534,7 +534,7 @@ test('A03 Browser E2E: 逐键 12.34 (第2项/旧欠/预付) 过账7734分 + reex
   // Submit -> Finance returns -> Site opens & sees return reason -> edits back to 7734 cent & saves -> approves
   await sitePage.getByRole('button', { name: '提交财务审批' }).click();
   await sitePage.waitForFunction(
-    () => document.querySelector('[data-testid="v2-draft-status"]')?.textContent?.includes('pending')
+    () => document.querySelector('[data-testid="v2-draft-status"]')?.textContent?.includes('待审批')
   );
   await sitePage.close();
 
@@ -559,7 +559,7 @@ test('A03 Browser E2E: 逐键 12.34 (第2项/旧欠/预付) 过账7734分 + reex
 
   sitePage2.once('dialog', (d) => d.accept());
   await sitePage2.getByLabel('原话证据').fill('买电表1块65元，另买胶带2卷10元');
-  await sitePage2.getByRole('button', { name: '从文字提取候选' }).click();
+  await sitePage2.getByRole('button', { name: '重新提取当前草稿' }).click();
   await sitePage2.locator('[data-testid="v2-items"]').waitFor();
   await sitePage2.getByRole('button', { name: '确认全部明细' }).click();
 
@@ -570,11 +570,11 @@ test('A03 Browser E2E: 逐键 12.34 (第2项/旧欠/预付) 过账7734分 + reex
   await sitePage2.getByRole('button', { name: '保存本页修改' }).click();
   await sitePage2.waitForFunction(
     () => !document.querySelector('[data-testid="v2-draft-status"]')?.textContent?.includes('有未保存修改') &&
-      document.querySelector('[data-testid="v2-draft-status"]')?.textContent?.includes('editing')
+      document.querySelector('[data-testid="v2-draft-status"]')?.textContent?.includes('编辑中')
   );
   await sitePage2.getByRole('button', { name: '提交财务审批' }).click();
   await sitePage2.waitForFunction(
-    () => document.querySelector('[data-testid="v2-draft-status"]')?.textContent?.includes('pending')
+    () => document.querySelector('[data-testid="v2-draft-status"]')?.textContent?.includes('待审批')
   );
   await sitePage2.close();
 
