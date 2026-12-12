@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { lineCost, lineCostMilli, money, money4, units } from '../../lib/money.mjs';
-import { adjustmentLabels } from '../../lib/v2-labels.mjs';
+import { adjustmentLabels, counterpartyLotLabels } from '../../lib/v2-labels.mjs';
 import { purchaseQuantity } from '../../lib/v2-quantity.mjs';
 import { api, TopBar, useSession } from '../../components/shared';
 import MoneyInput from '../../components/MoneyInput';
@@ -40,6 +40,12 @@ function localToday() {
   const now = new Date();
   return [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
 }
+
+const blankAdjustment = (kind = 'prepay') => ({
+  kind, amountCent: null, accountId: 0, payDate: localToday(), counterparty: '', reason: '',
+  sourceCashLineId: 0, targetEventId: 0, contractTotalCent: null, itemSummary: '',
+  lotKind: 'deposit_out', lotId: 0, dueDate: '', repayTo: '', agentPayer: '',
+});
 
 const blank = (projectId = 0) => ({
   projectId,
@@ -138,7 +144,7 @@ export default function V2Page() {
   const [documents, setDocuments] = useState([]);
   const [prepayUndoPending, setPrepayUndoPending] = useState([]);
   const [adjustments, setAdjustments] = useState([]);
-  const [adjForm, setAdjForm] = useState({ kind: 'prepay', amountCent: null, accountId: 0, payDate: localToday(), counterparty: '', reason: '', sourceCashLineId: 0, targetEventId: 0 });
+  const [adjForm, setAdjForm] = useState(blankAdjustment());
   const [undoReason, setUndoReason] = useState('');
   const [queryInput, setQueryInput] = useState('');
   const [entryQueryInput, setEntryQueryInput] = useState('');
@@ -188,6 +194,7 @@ export default function V2Page() {
   const [mic, setMic] = useState('idle');
   const [asrAvailable, setAsrAvailable] = useState(false);
   const [oldDocs, setOldDocs] = useState([]);
+  const [counterparty, setCounterparty] = useState(null);
   const [prepaySources, setPrepaySources] = useState([]);
   const [openDrafts, setOpenDrafts] = useState([]);
   const [conflict, setConflict] = useState(null);
@@ -257,7 +264,7 @@ export default function V2Page() {
     setPending([]);
     setPendingLoaded(false);
     setAdjustments([]);
-    setAdjForm({ kind: 'prepay', amountCent: null, accountId: 0, payDate: localToday(), counterparty: '', reason: '', sourceCashLineId: 0, targetEventId: 0 });
+    setAdjForm(blankAdjustment());
     setPrepayUndoPending([]);
     setOldDocs([]);
     setPrepaySources([]);
@@ -327,6 +334,10 @@ export default function V2Page() {
     }
   }
   if (candidate.costCent === 0 && candidate.paidCent > 0) fieldErrors['本次实付'] = '零成本单据不能登记本次实付';
+  if (candidate.agentPayer && (candidate.costCent === 0 || candidate.paidCent > 0 || candidate.prepay)) {
+    fieldErrors['代付方'] = '整单代付须有正成本，且不能同时登记本单实付或预付抵扣';
+  }
+  if (/(?<![不未非])代付/u.test(sourceText) && !candidate.agentPayer) fieldErrors['代付方'] = '请确认整单代付方';
   const amountFields = { settleUnit: '结算单价', cost: '成本', unit: '进货单价', settle: candidate.items ? '整单结算参考总额' : '结算参考总额',
     paid: '本次实付', oldDebt: '另还旧欠金额', prepay: '预付抵扣金额' };
   for (const [key, invalid] of Object.entries(invalidMap)) {
@@ -414,6 +425,16 @@ export default function V2Page() {
       window.removeEventListener('v2-draft-nav', openDock);
     };
   }, []);
+
+  useEffect(() => {
+    setCounterparty(null);
+    if (!projectId || !['owner', 'finance'].includes(role)) return;
+    let active = true;
+    api(`/api/v2?resource=counterpartyBalances&projectId=${projectId}`)
+      .then((r) => { if (active) setCounterparty(r); })
+      .catch(() => { if (active) setCounterparty(null); });
+    return () => { active = false; };
+  }, [projectId, role, user?.id]);
 
   // 加载可用预付款源与未付原单列表（M14 PrepaySource / OpenOldDoc DTO）
   useEffect(() => {
@@ -651,6 +672,8 @@ export default function V2Page() {
     const sentCtx = ctxTokenRef.current;
     const jobs = [loadFacts(projectId, filters)];
     if (canApprove) {
+      jobs.push(api(`/api/v2?resource=counterpartyBalances&projectId=${projectId}`)
+        .then((r) => { if (ctxTokenRef.current === sentCtx) setCounterparty(r); }));
       jobs.push(loadWork(projectId, role));
       jobs.push(api('/api/v2', { method: 'POST', body: { action: 'openOldDocs', input: { projectId } } })
         .then((r) => { if (ctxTokenRef.current === sentCtx) setOldDocs(r.docs || []); }));
@@ -1196,23 +1219,36 @@ export default function V2Page() {
     } catch {}
   };
 
+  const fundedBond = adjForm.kind === 'counterparty_out' && adjForm.lotKind === 'bond_out' && !!adjForm.agentPayer.trim();
+  const settlingCounterparty = ['counterparty_return', 'agent_repay'].includes(adjForm.kind);
+  const adjustmentLots = (counterparty?.projectId === projectId ? counterparty.lots : [])
+    .filter((lot) => lot.outstandingCent > 0
+      && lot.direction === (adjForm.kind === 'agent_repay' ? 'payable' : 'receivable'));
+  const adjInvalid = adjForm.amountCent == null || (!fundedBond && !adjForm.accountId) || invalidMap.adjAmount
+    || (adjForm.kind === 'prepay' && invalidMap.contractTotal)
+    || (adjForm.kind === 'refund' && !adjForm.sourceCashLineId)
+    || (settlingCounterparty && !adjForm.lotId)
+    || (adjForm.kind === 'counterparty_out' && !adjForm.counterparty.trim());
   const registerAdj = async () => {
-    if (!projectId || adjForm.amountCent == null || !adjForm.accountId || invalidMap.adjAmount) return;
-    if (adjForm.kind === 'refund' && !adjForm.sourceCashLineId) return;
+    if (!projectId || adjInvalid) return;
     try {
       await call('registerPayment', {
         kind: adjForm.kind,
         projectId,
         amountCent: adjForm.amountCent,
-        accountId: Number(adjForm.accountId),
+        ...(!fundedBond ? { accountId: Number(adjForm.accountId) } : {}),
         payDate: adjForm.payDate,
-        counterparty: adjForm.counterparty.trim() || null,
+        counterparty: settlingCounterparty ? null : adjForm.counterparty.trim() || null,
         reason: adjForm.reason.trim() || undefined,
+        ...(adjForm.kind === 'prepay' ? { contractTotalCent: adjForm.contractTotalCent, itemSummary: adjForm.itemSummary.trim() || null } : {}),
         ...(adjForm.kind === 'refund' ? { sourceCashLineId: Number(adjForm.sourceCashLineId) } : {}),
         ...(adjForm.kind === 'standalone' && adjForm.targetEventId ? { targetEventId: Number(adjForm.targetEventId) } : {}),
+        ...(adjForm.kind === 'counterparty_out' ? { lotKind: adjForm.lotKind, dueDate: adjForm.dueDate || null,
+          repayTo: adjForm.repayTo.trim() || null, agentPayer: fundedBond ? adjForm.agentPayer.trim() : null } : {}),
+        ...(settlingCounterparty ? { lotId: adjForm.lotId } : {}),
         requestKey: crypto.randomUUID(),
       });
-      setAdjForm((f) => ({ ...f, amountCent: null, counterparty: '', reason: '', sourceCashLineId: 0, targetEventId: 0 }));
+      setAdjForm((f) => ({ ...blankAdjustment(f.kind), accountId: f.accountId, payDate: f.payDate }));
       setSyncKey((k) => k + 1);
       await refresh();
     } catch {}
@@ -1314,7 +1350,7 @@ export default function V2Page() {
   const show = (s) => screen === 'all' || screen === s;
 
   const formatExpectedRemaining = (c) => {
-    let rem = c.costCent;
+    let rem = c.agentPayer ? 0 : c.costCent;
     if (c.paidCent != null) rem -= c.paidCent;
     if (c.prepay?.amountCent != null) rem -= c.prepay.amountCent;
     return yuan(Math.max(0, rem));
@@ -1892,6 +1928,13 @@ export default function V2Page() {
             </div>
 
             <details>
+              <summary>供应商代付</summary>
+              <label className="field"><span>代付方（代付整单时填写）</span>
+                <input aria-label="代付方" maxLength={100} disabled={readOnlyDraft} value={candidate.agentPayer ?? ''}
+                  onChange={(e) => set('agentPayer', e.target.value || null)} />
+              </label>
+            </details>
+            <details>
               <summary>记账大类、结算单价、作业部位与零成本确认</summary>
               <fieldset disabled={readOnlyDraft} className="shark-grid">
                 {(candidate.items ?? [candidate]).map((line, index) => (
@@ -1934,6 +1977,7 @@ export default function V2Page() {
                 <p>
                   项目 {project.name} · 成本 {yuan(p.candidate.costCent)} 元 · 本单实付 {p.candidate.paidCent == null ? '未知' : `${yuan(p.candidate.paidCent)} 元`} · 另还旧欠 {p.candidate.oldDebt?.amountCent == null ? '0.00' : yuan(p.candidate.oldDebt.amountCent)} 元 · 预计本单剩余应付 {formatExpectedRemaining(p.candidate)} 元
                 </p>
+                {p.candidate.agentPayer && <p>整单代付方：{p.candidate.agentPayer}</p>}
                 <p>旧欠原单业务号：{p.oldDebtBusinessNo || (p.candidate.oldDebt ? '待核原单' : '无')}</p>
                 {(p.candidate.items || [p.candidate]).map((line, i) => (
                   <p key={i}>第 {i + 1} 项：{line.item}{line.spec ? `（${line.spec}）` : ''} · {yuan(line.costCent)} 元
@@ -1977,13 +2021,47 @@ export default function V2Page() {
                 aria-label="登记类型"
                 style={control}
                 value={adjForm.kind}
-                onChange={(e) => setAdjForm((f) => ({ ...f, kind: e.target.value, sourceCashLineId: 0, targetEventId: 0 }))}
+                onChange={(e) => {
+                  const nextKind = e.target.value;
+                  setAdjForm((f) => ({ ...f, kind: nextKind, sourceCashLineId: 0, targetEventId: 0,
+                    lotId: 0, contractTotalCent: null, itemSummary: '', agentPayer: '' }));
+                  setSyncKey((k) => k + 1);
+                }}
               >
                 <option value="prepay">预付登记</option>
                 <option value="standalone">独立付款</option>
                 <option value="income">项目收款（甲方付款）</option>
                 <option value="refund">退款登记</option>
+                <option value="counterparty_out">往来支出</option>
+                <option value="counterparty_return">往来退回</option>
+                <option value="agent_repay">偿还代付款</option>
               </select>
+              {adjForm.kind === 'prepay' && <>
+                <MoneyInput ariaLabel="预付参考合同总额" placeholder="参考合同总额（选填）" valueCent={adjForm.contractTotalCent}
+                  syncKey={syncKey} allowZero={false} onValidityChange={(invalid) => setFieldInvalid('contractTotal', invalid)}
+                  onCommitCent={(v) => setAdjForm((f) => ({ ...f, contractTotalCent: v }))} />
+                <input aria-label="预付品项摘要" placeholder="品项摘要（选填）" maxLength={200} value={adjForm.itemSummary}
+                  onChange={(e) => setAdjForm((f) => ({ ...f, itemSummary: e.target.value }))} />
+              </>}
+              {adjForm.kind === 'counterparty_out' && <>
+                <select aria-label="往来类型" value={adjForm.lotKind} onChange={(e) => setAdjForm((f) => ({ ...f, lotKind: e.target.value, agentPayer: '' }))}>
+                  {Object.entries(counterpartyLotLabels).filter(([key]) => key !== 'agent_payable')
+                    .map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+                </select>
+                <label>约定归还日期 <input aria-label="约定归还日期" type="date" value={adjForm.dueDate}
+                  onChange={(e) => setAdjForm((f) => ({ ...f, dueDate: e.target.value }))} /></label>
+                <input aria-label="约定归还对象" placeholder="约定归还对象（选填）" maxLength={100} value={adjForm.repayTo}
+                  onChange={(e) => setAdjForm((f) => ({ ...f, repayTo: e.target.value }))} />
+                {adjForm.lotKind === 'bond_out' && <input aria-label="保证金代付方" placeholder="保证金代付方（选填）"
+                  maxLength={100} value={adjForm.agentPayer} onChange={(e) => setAdjForm((f) => ({ ...f, agentPayer: e.target.value }))} />}
+              </>}
+              {settlingCounterparty && <select aria-label="选择往来原单" value={adjForm.lotId || ''}
+                onChange={(e) => setAdjForm((f) => ({ ...f, lotId: Number(e.target.value) }))}>
+                <option value="">选择未结清的往来原单</option>
+                {adjustmentLots.map((lot) => <option key={lot.id} value={lot.id}>
+                  {`${lot.lotNo} · ${lot.counterparty} · 余 ${yuan(lot.outstandingCent)} 元`}
+                </option>)}
+              </select>}
               {adjForm.kind === 'refund' && (
                 <>
                   <select
@@ -2048,6 +2126,7 @@ export default function V2Page() {
               />
               <select
                 aria-label="登记账户"
+                disabled={fundedBond}
                 style={control}
                 value={adjForm.accountId || ''}
                 onChange={(e) => setAdjForm((f) => ({ ...f, accountId: Number(e.target.value) || 0 }))}
@@ -2056,12 +2135,12 @@ export default function V2Page() {
                 {project?.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
               </select>
               <input aria-label="收付款日期" type="date" style={control} value={adjForm.payDate} onChange={(e) => setAdjForm((f) => ({ ...f, payDate: e.target.value }))} />
-              <input aria-label="往来方" placeholder="供应商/往来方（选填）" style={control} value={adjForm.counterparty} onChange={(e) => setAdjForm((f) => ({ ...f, counterparty: e.target.value }))} />
+              <input aria-label="往来方" placeholder="供应商/往来方（选填）" style={control} disabled={settlingCounterparty} value={adjForm.counterparty} onChange={(e) => setAdjForm((f) => ({ ...f, counterparty: e.target.value }))} />
               <input aria-label="登记说明" placeholder="事由/说明" style={control} value={adjForm.reason} onChange={(e) => setAdjForm((f) => ({ ...f, reason: e.target.value }))} />
               <button
                 type="button"
                 onClick={registerAdj}
-                disabled={busy || adjForm.amountCent == null || !adjForm.accountId || !!invalidMap.adjAmount || (adjForm.kind === 'refund' && !adjForm.sourceCashLineId)}
+                disabled={busy || adjInvalid}
                 style={control}
               >
                 提交登记（待老板审批）
@@ -2071,6 +2150,9 @@ export default function V2Page() {
               <article key={a.adjustmentId} style={{ border: '1px solid #eee', padding: 8, marginBottom: 6 }}>
                 <b>#{a.adjustmentId} · {adjustmentLabels[a.kind] || '调整单'} · {draftStatusLabels[a.status] || '未知状态'}</b>
                 {a.amountCent != null && <span> · {yuan(a.amountCent)} 元</span>}
+                {a.contractTotalCent != null && <p>参考合同总额 {yuan(a.contractTotalCent)} 元 · 本笔静态差额 {yuan(a.contractGapCent)} 元。若同合同分多笔付款，请核对同往来方累计预付。</p>}
+                {a.itemSummary && <p>品项摘要：{a.itemSummary}</p>}
+                {a.lotKind && <p>{counterpartyLotLabels[a.lotKind]}{a.dueDate && ` · 归还日期 ${a.dueDate}`}{a.repayTo && ` · 归还对象 ${a.repayTo}`}</p>}
                 {a.targetBusinessNo && <span> · 原单 {a.targetBusinessNo}</span>}
                 {(a.counterparty || a.payee) && <p>往来方：{a.counterparty || a.payee}</p>}
                 <p>原因：{a.reason}{a.selfApproved ? '（自批）' : ''}</p>
@@ -2173,6 +2255,16 @@ export default function V2Page() {
                 )}
               </article>
             ))}
+            {canApprove && counterparty?.projectId === projectId && <details className="shark-card">
+              <summary>往来余额 · 应收 {yuan(counterparty.receivableCent)} 元 · 代付应付 {yuan(counterparty.agentPayableCent)} 元</summary>
+              <p>项目成本 <Amount cents={counterparty.costCent} /> · 结算参考总额 <Amount cents={counterparty.settlementReferenceCent} />
+                {' · 结算与成本差额 '}<Amount cents={counterparty.settlementGapCent} /></p>
+              {counterparty.lots.length === 0 && <p>暂无往来记录</p>}
+              {counterparty.lots.map((lot) => <p key={lot.id}>
+                {lot.lotNo} · {counterpartyLotLabels[lot.lotKind]} · {lot.counterparty} · 未结 {yuan(lot.outstandingCent)} 元
+                {lot.dueDate && ` · 约定归还 ${lot.dueDate}`}{lot.repayTo && ` · 归还对象 ${lot.repayTo}`}
+              </p>)}
+            </details>}
             <LedgerFilters key={projectId} canSort={canApprove} categories={project?.categories ?? []} onApply={applyLedgerFilters} />
             {ledgerNotice && <p className="shark-notice" role="status">{ledgerNotice}</p>}
             {ledgerDetail && <LedgerDetail detail={ledgerDetail} busy={busy} maskAmounts={role === 'manager'}

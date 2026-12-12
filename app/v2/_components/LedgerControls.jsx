@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { adjustmentLabels } from '../../../lib/v2-labels.mjs';
-import { money4 } from '../../../lib/money.mjs';
+import { money, money4 } from '../../../lib/money.mjs';
 import { Amount } from './LedgerTimeline';
 
-export const ledgerKinds = { purchase: '采购', reimbursement: '报销', income: '项目收款', refund: '预付退款', prepay: '预付登记', standalone_payment: '独立付款' };
+export const ledgerKinds = { purchase: '采购', reimbursement: '报销', income: '项目收款', refund: '预付退款', prepay: '预付登记', standalone_payment: '独立付款', counterparty_out: '往来支出', counterparty_return: '往来退回', agent_repay: '偿还代付款' };
 
 export function LedgerFilters({ canSort, categories = [], onApply }) {
   const apply = (event) => {
@@ -70,6 +70,8 @@ export function LedgerDetail({ detail, busy, onClose, onReverse, maskAmounts }) 
         </p>
       ))}
       {!maskAmounts && 'amountCent' in detail && <p>现金变动 <Amount cents={detail.amountCent} /></p>}
+      {!maskAmounts && detail.contractTotalCent != null && <p>本笔预付 {money(-detail.amountCent)} 元 · 参考合同总额 {money(detail.contractTotalCent)} 元 · 本笔静态差额 {money(detail.contractGapCent)} 元。若同合同分多笔付款，请核对同往来方累计预付。</p>}
+      {!maskAmounts && detail.itemSummary && <p>品项摘要：{detail.itemSummary}</p>}
       {!maskAmounts && 'paidCent' in detail && <p>本单实付 <Amount cents={detail.paidCent} /></p>}
       {!maskAmounts && detail.note && <p>备注：{detail.note}</p>}
       <p>附件</p>

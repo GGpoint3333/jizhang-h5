@@ -12,7 +12,8 @@ export function assertLedgerInvariants(db) {
   const cols = db.prepare("PRAGMA table_info(payment_link)").all().map((c) => c.name);
   const activeLinkWhere = cols.includes('revoked_at') ? 'l.revoked_at IS NULL' : '1=1';
 
-  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='view' AND name='v2_counterparty_balance'").get()) {
+  const hasCounterparty = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='view' AND name='v2_counterparty_balance'").get();
+  if (hasCounterparty) {
     const invalid = db.prepare(`SELECT id FROM v2_counterparty_balance WHERE outstanding_cent < 0
        OR status <> CASE WHEN outstanding_cent = 0 THEN 'settled' ELSE 'open' END`).all();
     assert.deepEqual(invalid, [], 'Counterparty outstanding balance or status mismatch');
@@ -60,9 +61,11 @@ export function assertLedgerInvariants(db) {
     if (doc.is_reversed) {
       assert.equal(doc.linked_cent, 0, `Reversed event ${doc.event_id} still has active payment_link`);
     } else {
-      const payable = doc.cost_cent - doc.linked_cent;
-      assert.ok(payable >= 0, `Negative payable for event ${doc.event_id}: cost=${doc.cost_cent}, linked=${doc.linked_cent}`);
+      const agent = hasCounterparty ? db.prepare(`SELECT COALESCE(SUM(principal_cent),0) AS n
+        FROM v2_counterparty_lot WHERE source_event_id=? AND lot_kind='agent_payable'`).get(doc.event_id).n : 0;
       const viewRow = db.prepare('SELECT payable_cent FROM v_payable WHERE target_event_id = ?').get(doc.event_id);
+      const payable = doc.cost_cent - doc.linked_cent - (viewRow ? agent : 0);
+      assert.ok(payable >= 0, `Negative payable for event ${doc.event_id}: cost=${doc.cost_cent}, linked=${doc.linked_cent}`);
       if (viewRow) {
         assert.equal(viewRow.payable_cent, payable, `v_payable mismatch for event ${doc.event_id}`);
       }

@@ -4,7 +4,7 @@ import {
   submitDraft, decideDraft, pending, factQuery, openOldDocs, myDrafts, lookupReceipt,
   requestPrepayUndo, pendingPrepayUndo, decidePrepayUndo,
   registerPayment, requestAdjustment, decideAdjustment, requestAndApprove,
-  pendingAdjustments, prepaySources, ledgerDetail, recentDuplicate,
+  pendingAdjustments, prepaySources, counterpartyBalances, ledgerDetail, recentDuplicate,
 } from '@/lib/v2.mjs';
 import {
   adminCreateProject, adminCreateAccount, adminLinkAccount,
@@ -36,6 +36,7 @@ export async function GET(req) {
     if (resource === 'pending') return json({ drafts: pending(d, user, { projectId: Number(url.searchParams.get('projectId')) }) });
     if (resource === 'prepayUndoPending') return json({ requests: pendingPrepayUndo(d, user, Number(url.searchParams.get('projectId'))) });
     if (resource === 'adjustments') return json({ adjustments: pendingAdjustments(d, user, Number(url.searchParams.get('projectId'))) });
+    if (resource === 'counterpartyBalances') return json(counterpartyBalances(d, user, Number(url.searchParams.get('projectId'))));
     if (resource === 'prepaySources') return json(prepaySources(d, user, Number(url.searchParams.get('projectId'))));
     if (resource === 'receipt') return json(lookupReceipt(d, user, { requestKey: url.searchParams.get('requestKey') }));
     if (resource === 'invoices') return json(v2Invoices(d, user, Number(url.searchParams.get('projectId'))));
