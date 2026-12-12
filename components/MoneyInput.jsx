@@ -1,12 +1,12 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
-import { money, units } from '../lib/money.mjs';
+import { money, money4, units, units4 } from '../lib/money.mjs';
 
-export function parseMoneyCent(raw) {
+export function parseMoneyCent(raw, parse = units) {
   const s = String(raw ?? '').trim();
   if (!s) return { empty: true, valid: true, cent: null };
   try {
-    return { empty: false, valid: true, cent: units(s) };
+    return { empty: false, valid: true, cent: parse(s) };
   } catch {
     return { empty: false, valid: false, cent: null };
   }
@@ -22,6 +22,7 @@ export default function MoneyInput({
   valueCent,
   onCommitCent,
   onValidityChange,
+  unitPrice = false,
   nullable = true,
   allowZero = true,
   syncKey = 0,
@@ -31,7 +32,8 @@ export default function MoneyInput({
   disabled = false,
   invalid = false,
 }) {
-  const [text, setText] = useState(() => (valueCent == null ? '' : money(valueCent)));
+  const format = unitPrice ? money4 : money;
+  const [text, setText] = useState(() => (valueCent == null ? '' : format(valueCent)));
   const focusedRef = useRef(false);
   const lastCommittedRef = useRef(valueCent);
   const lastSyncKeyRef = useRef(syncKey);
@@ -41,13 +43,13 @@ export default function MoneyInput({
     if (keyChanged || (!focusedRef.current && valueCent !== lastCommittedRef.current)) {
       lastSyncKeyRef.current = syncKey;
       lastCommittedRef.current = valueCent;
-      setText(valueCent == null ? '' : money(valueCent));
+      setText(valueCent == null ? '' : format(valueCent));
       onValidityChange?.(false);
     }
-  }, [valueCent, syncKey, onValidityChange]);
+  }, [valueCent, syncKey, onValidityChange, format]);
 
   const evaluateAndCommit = (raw) => {
-    const res = parseMoneyCent(raw);
+    const res = parseMoneyCent(raw, unitPrice ? units4 : units);
     if (res.empty) {
       if (nullable) {
         lastCommittedRef.current = null;

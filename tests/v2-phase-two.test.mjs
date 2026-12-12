@@ -6,20 +6,21 @@ import { initSchema, openDb, tx } from '../lib/db.mjs';
 import { applyMigrations, bootstrapAdmin, createUser } from '../lib/auth.mjs';
 import { adminCreateAccount, adminCreateProject, adminLinkAccount } from '../lib/v2-admin.mjs';
 import {
-  createDraft, decideAdjustment, decideDraft, factQuery, grantRole, ledgerDetail, readDraft,
+  createDraft, decideAdjustment, decideDraft, editDraft, factQuery, grantRole, ledgerDetail, readDraft,
   recentDuplicate, registerPayment, requestAndApprove, submitDraft,
 } from '../lib/v2.mjs';
+import { lineCostMilli, units4 } from '../lib/money.mjs';
 import { queryText } from '../lib/v2-query.mjs';
 import { extractCandidate } from '../lib/v2-extract.mjs';
 import { assertLedgerInvariants } from '../scripts/lib/invariants.mjs';
 
-function fixture(t, legacy = false) {
+function fixture(t, legacyVersion = null) {
   const db = openDb(':memory:');
   t.after(() => db.close());
   initSchema(db);
-  if (legacy) {
+  if (legacyVersion != null) {
     const dir = new URL('../db/migrations/', import.meta.url);
-    for (const file of readdirSync(dir).filter((name) => name.endsWith('.sql') && Number(name.slice(0, 3)) <= 30).sort()) {
+    for (const file of readdirSync(dir).filter((name) => name.endsWith('.sql') && Number(name.slice(0, 3)) <= legacyVersion).sort()) {
       tx(db, () => {
         db.exec(readFileSync(new URL(file, dir), 'utf8'));
         db.prepare('INSERT OR IGNORE INTO schema_migration(version,name) VALUES(?,?)').run(Number(file.slice(0, 3)), file);
@@ -55,7 +56,7 @@ function approveDraft(db, actor, projectId, accountId, { item, amount, paid, kin
 }
 
 test('031 保留旧调整单、退款绑定和触发器，并允许正向收款', (t) => {
-  const { db, admin, projects, accountId, finance, manager } = fixture(t, true);
+  const { db, admin, projects, accountId, finance, manager } = fixture(t, 30);
   const projectId = projects[2];
   const pay = { projectId, accountId, payDate: businessDate, reason: '合成验收' };
   const prepaid = requestAndApprove(db, admin, { ...pay, kind: 'prepay', amountCent: 200000, requestKey: randomUUID() });
@@ -219,4 +220,165 @@ test('指定日期查账取闭区间，含结束日；非法范围不会查询�
     assert.equal(Object.hasOwn(answer, 'cashOutflowCent'), false);
   }
   assert.throws(() => ask('12月1日至12月3日花了多少钱', manager), /DENIED/);
+});
+
+
+test('032 从 031 回填唯一类别，历史多类保留原分摊，回滚保留原数据', (t) => {
+  const { db, admin, projects, accountId } = fixture(t, 31);
+  const projectId = projects[2];
+  const legacy = approveDraft(db, admin, projectId, accountId, { item: '历史唯一类别', amount: 130, paid: null });
+  const category = db.prepare("SELECT id FROM category WHERE project_id=? AND code=?");
+  const miscId = category.get(projectId, '其他杂费').id;
+  const laborId = category.get(projectId, '人工').id;
+  const mixedEventId = tx(db, () => {
+    const docId = db.prepare("INSERT INTO business_doc(project_id,recorder,business_no,description) VALUES(?,?,?,?)")
+      .run(projectId, admin.id, 'SYN-032-MIXED', '合成多类').lastInsertRowid;
+    const eventId = db.prepare(`INSERT INTO ledger_event(doc_id,project_id,revision,kind,business_date,request_key,payload_hash,actor_id)
+       VALUES(?,?,1,'cost_only',?,?,?,?)`).run(docId, projectId, businessDate, 'syn-032-mixed', 'synthetic', admin.id).lastInsertRowid;
+    const groupId = db.prepare("INSERT INTO allocation(project_id,event_id,basis,total_cent,method) VALUES(?,?,'cost',100,'manual')")
+      .run(projectId, eventId).lastInsertRowid;
+    const addAllocation = db.prepare('INSERT INTO allocation_line(group_id,project_id,line_key,category_id,amount_cent) VALUES(?,?,?,?,?)');
+    addAllocation.run(groupId, projectId, '0', miscId, 40);
+    addAllocation.run(groupId, projectId, '1', laborId, 60);
+    db.prepare('INSERT INTO item_line(event_id,item_name,qty_hundredth,buy_unit_cent,settle_unit_cent,line_cost_cent) VALUES(?,?,?,?,?,?)')
+      .run(eventId, '历史整单分摊', 100, 100, 120, 100);
+    db.prepare("UPDATE ledger_event SET state='posted',posted_at=CURRENT_TIMESTAMP WHERE id=?").run(eventId);
+    return Number(eventId);
+  });
+  const legacyEventId = legacy.receipts.find((row) => row.role === 'cost').eventId;
+  const before = db.prepare("SELECT category_id,SUM(amount_cent) AS cents FROM posted_allocation WHERE basis='cost' GROUP BY category_id ORDER BY category_id").all();
+  const migration = readFileSync(new URL('../db/migrations/032_v21_categories_and_lines.sql', import.meta.url), 'utf8');
+  assert.throws(() => tx(db, () => {
+    db.exec(migration);
+    throw new Error('synthetic rollback');
+  }), /synthetic rollback/);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM pragma_table_info('item_line') WHERE name='category_id'").get().n, 0);
+  assert.deepEqual(db.prepare("SELECT category_id,SUM(amount_cent) AS cents FROM posted_allocation WHERE basis='cost' GROUP BY category_id ORDER BY category_id").all(), before);
+
+  applyMigrations(db);
+  applyMigrations(db);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+  const migrated = db.prepare('SELECT category_id,buy_unit_milli,settle_unit_milli FROM item_line WHERE event_id=?');
+  assert.equal(migrated.get(legacyEventId).category_id, category.get(projectId, '小料').id);
+  assert.deepEqual({ ...migrated.get(mixedEventId) }, { category_id: null, buy_unit_milli: 10000, settle_unit_milli: 12000 });
+  assert.equal(db.prepare('SELECT is_cost_category FROM category WHERE project_id=? AND code=?').get(projectId, '保证金').is_cost_category, 0);
+  const after = db.prepare('SELECT category_id,SUM(amount_cent) AS cents FROM v_v2_cost_by_category GROUP BY category_id ORDER BY category_id').all();
+  assert.deepEqual(after, before);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM v_v2_cost_by_category WHERE event_id=? AND item_line_id IS NULL').get(mixedEventId).n, 2);
+  assert.throws(() => db.prepare('UPDATE item_line SET work_part=? WHERE event_id=?').run('禁止覆盖', legacyEventId), /posted lines immutable/);
+  assertLedgerInvariants(db);
+});
+
+test('万分元单价按明细精确四舍五入到分', () => {
+  assert.equal(units4('0.433'), 4330);
+  assert.equal(units4('136.833'), 1368330);
+  assert.equal(lineCostMilli(300, units4('0.433')), 130);
+  assert.equal(lineCostMilli(100, units4('136.833')), 13683);
+  assert.equal(lineCostMilli(100, units4('0.005')), 1);
+  assert.equal(lineCostMilli(100, 0), 0);
+  assert.throws(() => units4('1.00001'), /PRECISION/);
+  assert.throws(() => units4('900719925474.0992'), /OVERFLOW/);
+  assert.throws(() => lineCostMilli(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER), /OVERFLOW/);
+});
+
+test('P1-1 逐行计价、分类物化、零成本、权限筛选与冲销', (t) => {
+  const { db, admin, projects, manager } = fixture(t);
+  const projectId = projects[2];
+  const first = {
+    item: '合成垫片', quantity: '3', unit: '个', spec: 'DN20', buyUnitCent: null,
+    buyUnitMilli: units4('0.433'), costCent: 130, categoryName: '小料',
+    settleUnitMilli: units4('0.5555'), settlementReferenceCent: 167, recipient: null,
+    workPart: '=不执行公式', shiftNote: '夜班',
+  };
+  const second = {
+    item: '合成备忘', quantity: '1', unit: '台班', buyUnitCent: null,
+    buyUnitMilli: 0, costCent: 0, settlementReferenceCent: null, categoryName: '机械', recipient: null,
+  };
+  const third = {
+    item: '合成门窗', quantity: '1', unit: '扇', buyUnitCent: null,
+    buyUnitMilli: units4('136.833'), costCent: 13683, settlementReferenceCent: null,
+    categoryName: '机械', recipient: null,
+  };
+  const otherProjectCategory = '合成跨项目分类';
+  db.prepare('INSERT INTO category(project_id,code,name) VALUES(?,?,?)').run(projects[0], 'other-only', otherProjectCategory);
+  const single = { ...emptyFields, ...first, projectId, businessDate };
+  for (const categoryName of ['保证金', '备用金', otherProjectCategory]) {
+    assert.throws(() => createDraft(db, admin, { kind: 'purchase', sourceText: null,
+      candidate: { ...single, categoryName },
+    }), /CATEGORY/);
+  }
+  const draft = createDraft(db, admin, {
+    kind: 'purchase', sourceText: null, candidate: {
+      ...single, costCent: 13813, settlementReferenceCent: null, items: [first, second, third],
+    },
+  });
+  const submit = (revision) => submitDraft(db, admin, { draftId: draft.draftId, expectedRevision: revision, requestKey: randomUUID() });
+  assert.throws(() => submit(draft.revision), /ZERO_MEMO_CONFIRMATION/);
+  const edited = editDraft(db, admin, {
+    draftId: draft.draftId, expectedRevision: draft.revision,
+    candidate: { ...draft.candidate, items: [first, { ...second, isZeroMemo: true }, third] },
+  });
+  assert.throws(() => submit(draft.revision), /VERSION/);
+  const pending = submit(edited.revision);
+  const decision = { draftId: draft.draftId, expectedRevision: pending.revision, requestKey: randomUUID(), approved: true, note: null };
+  const receipt = decideDraft(db, admin, decision);
+  assert.deepEqual(decideDraft(db, admin, decision), { ...receipt, replay: true });
+  assert.equal(receipt.receipts.length, 1);
+  const eventId = receipt.receipts[0].eventId;
+  const materialized = db.prepare(`SELECT c.name, l.amount_cent FROM posted_allocation l
+    JOIN category c ON c.id=l.category_id WHERE l.event_id=? ORDER BY c.name`).all(eventId);
+  assert.deepEqual(materialized.map((r) => [r.name, r.amount_cent]), [['小料', 130], ['机械', 13683]]);
+  const found = query(db, admin, projectId, 'items', { categoryName: '小料', spec: 'DN20', browse: true });
+  assert.equal(found.items.length, 1);
+  assert.deepEqual(found.cashRecords, []);
+  assert.deepEqual(
+    [found.items[0].buyUnitMilli, found.items[0].settleUnitMilli, found.items[0].settlementReferenceCent,
+     found.items[0].workPart, found.items[0].shiftNote], [4330, 5555, 167, '=不执行公式', '夜班'],
+  );
+  assert.equal(query(db, admin, projectId, 'cost', { categoryName: '机械' }).totalCent, 13683);
+  assert.equal(query(db, admin, projectId, 'cost', { categoryName: '小料', item: '垫片' }).totalCent, 130);
+  assert.equal(query(db, admin, projectId, 'cost', { categoryName: '小料', spec: 'DN50' }).totalCent, 0);
+  const managed = query(db, manager, projectId, 'items', { categoryName: '机械' }).items;
+  assert.equal(managed.length, 2);
+  for (const row of managed) {
+    for (const key of ['costCent', 'buyUnitMilli', 'settleUnitMilli', 'isZeroMemo']) {
+      assert.equal(Object.hasOwn(row, key), false);
+    }
+  }
+  assert.throws(() => query(db, manager, projectId, 'cost', { categoryName: '机械' }), /DENIED/);
+  requestAndApprove(db, admin, { kind: 'reversal', projectId, draftId: draft.draftId,
+    targetEventId: eventId, reason: '合成撤销', requestKey: randomUUID() });
+  assert.equal(query(db, admin, projectId, 'cost', { categoryName: '机械' }).totalCent, 0);
+  assert.equal(query(db, admin, projectId, 'items', { categoryName: '小料' }).items.length, 0);
+  assertLedgerInvariants(db);
+});
+
+test('P1-1 明示全零成本不生成现金，口述识别四位单价和工地量词', (t) => {
+  const { db, admin, projects } = fixture(t);
+  const projectId = projects[2];
+  const { candidate: parsed } = extractCandidate('租升降机半台班每台班136.833元', projectId, businessDate);
+  assert.deepEqual([parsed.quantity, parsed.unit, parsed.buyUnitMilli, parsed.costCent], ['0.5', '台班', 1368330, 6842]);
+  assert.equal(extractCandidate('买垫片3个单价0.43331元', projectId, businessDate).candidate.costCent, null);
+  for (const unit of ['台班', '把', '本', '批', '车', '扇', '天', '立方', '次', '罐']) {
+    const result = extractCandidate(`买合成用品2${unit}共10元`, projectId, businessDate);
+    assert.equal(result.candidate.unit, unit, unit);
+    assert.equal(result.candidate.costCent, 1000, unit);
+  }
+  const zero = extractCandidate('买样品1个0元', projectId, businessDate);
+  assert.equal(zero.candidate.costCent, null);
+  assert.equal(zero.question.reason, 'zeroMemo');
+  const draft = createDraft(db, admin, { kind: 'purchase', sourceText: null,
+    candidate: { ...emptyFields, projectId, businessDate, item: '合成全零', quantity: '1', unit: '个',
+      costCent: 0, categoryName: '小料', isZeroMemo: true },
+  });
+  const savedCategory = db.prepare('SELECT category_name,category_source FROM v2_draft WHERE id=?').get(draft.draftId);
+  assert.deepEqual({ ...savedCategory }, { category_name: '小料', category_source: 'manual' });
+  const pending = submitDraft(db, admin, { draftId: draft.draftId, expectedRevision: draft.revision, requestKey: randomUUID() });
+  const posted = decideDraft(db, admin, { draftId: draft.draftId, expectedRevision: pending.revision,
+    requestKey: randomUUID(), approved: true, note: null });
+  assert.equal(posted.costCent, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM cash_line').get().n, 0);
+  assert.equal(query(db, admin, projectId, 'items', { categoryName: '小料' }).items[0].isZeroMemo, true);
+  assertLedgerInvariants(db);
 });

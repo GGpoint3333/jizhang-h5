@@ -1,6 +1,6 @@
 import { db, json, currentUser, fail } from '@/lib/api.mjs';
 import { factQuery, roleOf } from '@/lib/v2.mjs';
-import { money } from '@/lib/money.mjs';
+import { money, money4 } from '@/lib/money.mjs';
 import { adjustmentLabels } from '@/lib/v2-labels.mjs';
 
 export const runtime = 'nodejs';
@@ -20,7 +20,7 @@ export async function GET(req) {
   try {
     const { searchParams } = new URL(req.url);
     const projectId = Number(searchParams.get('projectId'));
-    const filters = Object.fromEntries(['dateFrom', 'dateTo', 'kind', 'keyword', 'supplier']
+    const filters = Object.fromEntries(['dateFrom', 'dateTo', 'kind', 'keyword', 'supplier', 'categoryName', 'spec']
       .filter((key) => searchParams.has(key)).map((key) => [key, searchParams.get(key)]));
     const database = db();
     const { items, cashRecords } = factQuery(database, user, { projectId, metric: 'items', item: null, browse: true, ...filters });
@@ -35,13 +35,17 @@ export async function GET(req) {
       ['规格', (row) => row.spec],
       ['数量', (row) => row.quantity],
       ['单位', (row) => row.unit],
+      ['记账大类', (row) => row.categoryName ?? (row.historySplit ? '历史整单分摊' : '')],
+      ['作业部位', (row) => row.workPart],
+      ['班次/备注', (row) => row.shiftNote],
       ['供应商', (row) => row.supplier],
       ['签收人', (row) => row.recipient],
       ...(role === 'manager' ? [] : [
         ['成本（元）', (row) => asYuan(row.costCent), false],
-        ['进货单价（元）', (row) => asYuan(row.buyUnitCent), false],
+        ['进货单价（元）', (row) => row.buyUnitMilli == null ? asYuan(row.buyUnitCent) : money4(row.buyUnitMilli), false],
       ]),
       ...(canSeeCash ? [
+        ['结算单价（元）', (row) => row.settleUnitMilli == null ? '' : money4(row.settleUnitMilli), false],
         ['结算参考总额（元）', (row) => asYuan(row.settlementReferenceCent), false],
         ['现金变动（元）', (row) => asYuan(row.amountCent), false],
         ['行实付分摊', (row) => row.paymentAllocation === 'unallocated' ? '未分摊' : ''],

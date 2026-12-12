@@ -601,3 +601,50 @@ test('A03 Browser E2E: 逐键 12.34 (第2项/旧欠/预付) 过账7734分 + reex
   await recordAcceptanceSqlDiff('A03', snapBeforeA03, captureLedgerSnapshot(db));
   db.close();
 });
+
+test('P1-1 Browser E2E: 手机草稿四位单价、零成本确认、分类过账与 CSV', async () => {
+  const page = await siteCtx.newPage();
+  try {
+    await page.goto(`${baseUrl}/v2`);
+    await page.getByLabel('品名', { exact: true }).fill('P11合成垫片');
+    await page.getByLabel('规格', { exact: true }).fill('P11-DN20');
+    await page.getByLabel('数量', { exact: true }).fill('3');
+    await page.getByLabel('成本', { exact: true }).fill('1.30');
+    await page.getByLabel('进货单价', { exact: true }).fill('0.4330');
+    await page.getByText('记账大类、结算单价、作业部位与零成本确认', { exact: true }).click();
+    await page.getByLabel('记账大类', { exact: true }).selectOption('防水辅助材料');
+    await page.getByLabel('结算单价', { exact: true }).fill('0');
+    await page.getByLabel('作业部位', { exact: true }).fill('=合成标记');
+    await page.getByLabel('班次/备注', { exact: true }).fill('白班');
+    await page.getByRole('button', { name: '生成草稿' }).click();
+    await page.getByText(/请确认零成本结算\/备忘行/).waitFor();
+    assert.equal(await page.getByTestId('v2-draft-status').count(), 0);
+    await page.getByRole('checkbox', { name: /确认本行为零成本/ }).check();
+    await page.getByRole('button', { name: '生成草稿' }).click();
+    await page.getByTestId('v2-draft-status').waitFor();
+    const draftId = Number((await page.getByTestId('v2-draft-status').innerText()).match(/#(\d+)/)[1]);
+    await page.getByRole('button', { name: '提交财务审批' }).click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="v2-draft-status"]')?.textContent?.includes('待审批'));
+
+    const finance = await finCtx.newPage();
+    try {
+      await finance.goto(`${baseUrl}/v2`);
+      await finance.getByRole('button', { name: '刷新待办' }).click();
+      const card = finance.locator('[data-testid="v2-pending"] article').filter({ hasText: `#${draftId} P11合成垫片` });
+      await card.getByText(/已确认零成本/).waitFor();
+      await card.getByRole('button', { name: '审批过账' }).click();
+      await card.waitFor({ state: 'detached' });
+    } finally {
+      await finance.close();
+    }
+    const x = await ownerCtx.request.get(`${baseUrl}/api/v2/export?${new URLSearchParams({
+      projectId: String(projectId), categoryName: '防水辅助材料', spec: 'P11-DN20',
+    })}`);
+    assert.equal(x.status(), 200);
+    const csv = await x.text();
+    assert.match(csv, /记账大类/);
+    assert.match(csv, /"P11合成垫片".*"防水辅助材料".*"'=合成标记".*"白班".*"1\.30","0\.4330","0\.0000","0\.00"/);
+  } finally {
+    await page.close();
+  }
+});
