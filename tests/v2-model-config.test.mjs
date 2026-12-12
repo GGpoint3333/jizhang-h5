@@ -12,7 +12,7 @@ import { backupDb } from '../lib/backup.mjs';
 import { initSchema, openDb } from '../lib/db.mjs';
 import { isPublicAddress, normalizeModelEndpoint, pinnedModelFetch, resolveModelEndpoint } from '../lib/v2-model-gateway.mjs';
 import { readModelConfig, saveModelConfig, testModelConfig } from '../lib/v2-model-config.mjs';
-import { loadModelKey } from '../lib/v2-model-secret.mjs';
+import { DEFAULT_MODEL_KEY_PATH, loadModelKey } from '../lib/v2-model-secret.mjs';
 import { restoreSnapshot } from '../scripts/restore.mjs';
 
 const validIp = { address: '8.8.8.8', family: 4 };
@@ -29,9 +29,9 @@ function fixture(t) {
   const secrets = join(dir, 'secrets');
   mkdirSync(businessDir);
   mkdirSync(secrets, { mode: 0o700 });
-  const preserved = ['JIZHANG_LLM_KEY_DIR', 'JIZHANG_LLM_API_KEY', 'JIZHANG_HWM_DB', 'JIZHANG_JOURNAL_DB'];
+  const preserved = ['JIZHANG_LLM_KEY_PATH', 'JIZHANG_LLM_API_KEY', 'JIZHANG_HWM_DB', 'JIZHANG_JOURNAL_DB'];
   const original = Object.fromEntries(preserved.map((key) => [key, process.env[key]]));
-  process.env.JIZHANG_LLM_KEY_DIR = secrets;
+  process.env.JIZHANG_LLM_KEY_PATH = join(secrets, 'override.key');
   delete process.env.JIZHANG_LLM_API_KEY;
   delete process.env.JIZHANG_HWM_DB;
   delete process.env.JIZHANG_JOURNAL_DB;
@@ -68,9 +68,11 @@ test('配置仅超管可读写，密钥只写 0600 文件，审计、日志和�
   assert.equal(result.endpoint, 'https://models.example.com/v1');
   assert.equal(readModelConfig(db, admin).keySource, 'file');
   assert.equal(JSON.stringify(result).includes(syntheticKey), false);
+  assert.equal(DEFAULT_MODEL_KEY_PATH, '/var/lib/jizhang-h5/secrets/llm.key');
   const [file] = readdirSync(secrets);
+  assert.equal(file, 'override.key');
   assert.equal(statSync(join(secrets, file)).mode & 0o777, 0o600);
-  assert.equal(readFileSync(join(secrets, file), 'utf8'), syntheticKey);
+  assert.equal(JSON.parse(readFileSync(join(secrets, file), 'utf8')).key, syntheticKey);
   assert.equal((await save(db, admin, { requestKey, apiKey: syntheticKey })).replay, true);
   await assert.rejects(save(db, admin, { requestKey, timeoutMs: 1500, apiKey: syntheticKey }), /KEY_CONFLICT/);
   await assert.rejects(save(db, admin, { endpoint: 'https://other.example.com/v1' }), /KEY_REQUIRED_ON_ENDPOINT_CHANGE/);
@@ -92,7 +94,8 @@ test('配置仅超管可读写，密钥只写 0600 文件，审计、日志和�
   const rotated = await save(db, admin, { endpoint: 'https://other.example.com/v1', apiKey: syntheticKey + '2' });
   assert.equal(rotated.endpoint, 'https://other.example.com/v1');
   assert.equal(readdirSync(secrets).length, 1);
-  assert.notEqual(readdirSync(secrets)[0], file);
+  assert.equal(readdirSync(secrets)[0], file);
+  assert.equal(JSON.parse(readFileSync(join(secrets, file), 'utf8')).key, syntheticKey + '2');
   const ref = db.prepare('SELECT api_key_ref FROM model_config').get().api_key_ref;
   chmodSync(join(secrets, readdirSync(secrets)[0]), 0o644);
   assert.throws(() => loadModelKey(db, ref), /MODEL_SECRET_PATH/);
@@ -108,7 +111,7 @@ test('密钥目录不可写时可绑定只读环境变量，地址切换须重�
   await assert.rejects(save(db, admin, { endpoint: 'https://other.example.com/v1' }), /KEY_REQUIRED_ON_ENDPOINT_CHANGE/);
   const invalid = join(businessDir, 'secret');
   mkdirSync(invalid, { mode: 0o700 });
-  process.env.JIZHANG_LLM_KEY_DIR = invalid;
+  process.env.JIZHANG_LLM_KEY_PATH = join(invalid, 'llm.key');
   await assert.rejects(save(db, admin, { apiKey: syntheticKey }), /MODEL_SECRET_PATH/);
 });
 
@@ -195,4 +198,19 @@ test('业务库快照和日志恢复模型配置引用，不将明文写入快�
     assert.equal(readModelConfig(recovered, admin).hasKey, true);
     assert.equal(readModelConfig(recovered, admin).endpoint, 'https://models.example.com/v1');
   } finally { recovered.close(); }
+});
+
+test('固定密钥路径轮换失败恢复旧配置，引用错位不加载密钥', async (t) => {
+  const { db, admin, secrets } = fixture(t);
+  const path = join(secrets, 'override.key');
+  await save(db, admin, { apiKey: syntheticKey });
+  const original = readFileSync(path, 'utf8');
+  const row = db.prepare('SELECT endpoint,api_key_ref FROM model_config').get();
+  db.exec(`CREATE TEMP TRIGGER stop_rotation BEFORE UPDATE ON model_config
+    BEGIN SELECT RAISE(ABORT,'synthetic rotation failure'); END;`);
+  await assert.rejects(save(db, admin, { endpoint: 'https://other.example.com/v1', apiKey: syntheticKey + '2' }), /synthetic rotation failure/);
+  assert.deepEqual(db.prepare('SELECT endpoint,api_key_ref FROM model_config').get(), row);
+  assert.equal(readFileSync(path, 'utf8'), original);
+  assert.deepEqual(readdirSync(secrets), ['override.key']);
+  assert.equal(loadModelKey(db, `file:llm-${randomUUID()}.key`), null);
 });
