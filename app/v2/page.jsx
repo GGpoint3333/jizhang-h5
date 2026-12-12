@@ -844,23 +844,58 @@ export default function V2Page() {
     setError('');
   };
 
-  const create = async () => {
+  const create = async (submitTogether = false) => {
+    if (submitLock.current) return;
     setShowValidation(true);
-    if (candidate.projectId !== projectId || (question?.field === 'items' && question?.reason !== 'zeroMemo') || question?.field === 'projectId' || lineError || candidate.costCent == null) return;
-    const reqKey = `create-${user?.id || 0}-${projectId}-${crypto.randomUUID().slice(0, 12)}`;
-    const payload = { kind, candidate, sourceText: sourceText || null, requestKey: reqKey };
+    if (candidate.projectId !== projectId || (question?.field === 'items' && question?.reason !== 'zeroMemo') || ['projectId', 'direction'].includes(question?.field) || lineError || candidate.costCent == null) return;
+    if (submitTogether && needsAccount) {
+      setError('请选择付款账户');
+      accountRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    if (submitTogether && candidate.businessDate > localToday()
+      && !window.confirm(`所选业务日期为未来日期（${candidate.businessDate}），确认继续吗？`)) return;
+    const action = submitTogether ? 'createAndSubmit' : 'create';
+    const matching = outboxItems.find((item) =>
+      item.action === action && item.payload.kind === kind && item.payload.sourceText === (sourceText || null)
+      && draftContent(item.payload.candidate) === draftContent(candidate));
+    const reqKey = matching?.requestKey ?? `${action}-${projectId}-${crypto.randomUUID()}`;
+    let payload = matching?.payload ?? { kind, candidate, sourceText: sourceText || null, requestKey: reqKey };
+    const sentContext = ctxTokenRef.current;
+    submitLock.current = true;
     try {
-      const r = await call('create', payload);
-      setDraft(r);
-      await saveDraftBuffer({ userId: user.id, projectId, draftId: r.draftId, revision: r.revision, status: r.status, candidate: r.candidate, sourceText });
+      let result;
+      try {
+        result = await call(action, payload);
+      } catch (error) {
+        if (!submitTogether || error.code !== 'DUPLICATE_CONFIRMATION' || ctxTokenRef.current !== sentContext) throw error;
+        if (!window.confirm('近期已有同品名同金额记录，是否确认非重复录入？')) return;
+        payload = { ...payload, duplicateConfirmed: true };
+        result = await call(action, payload);
+      }
+      if (matching) await removeOutbox(reqKey);
+      if (ctxTokenRef.current === sentContext) {
+        setDraft(result);
+        setCandidate(result.candidate);
+      }
+      if (matching) await syncOfflineLists(user.id, projectId);
+      if (result.status === 'pending') {
+        await clearDraftBuffer(user.id, projectId);
+        if (ctxTokenRef.current === sentContext) await refresh();
+      } else {
+        await saveDraftBuffer({ userId: user.id, projectId, draftId: result.draftId, revision: result.revision,
+          status: result.status, candidate: result.candidate, sourceText });
+      }
     } catch (e) {
       if (!e.status) {
         await saveDraftBuffer({ userId: user.id, projectId, candidate, sourceText });
-        await enqueueOutbox({ requestKey: reqKey, userId: user.id, projectId, action: 'create', payload });
-        await syncOfflineLists(user.id, projectId);
-        setError('网络失败：输入已保留并进入离线队列，恢复联网后可重发。');
+        await enqueueOutbox({ requestKey: reqKey, userId: user.id, projectId, action, payload });
+        if (ctxTokenRef.current === sentContext) {
+          await syncOfflineLists(user.id, projectId);
+          setError('网络失败：输入已保留并进入离线队列，恢复联网后可重发。');
+        }
       }
-    }
+    } finally { submitLock.current = false; }
   };
 
   const handleVersionConflict = async (e, localCand, localSrc) => {
@@ -1028,6 +1063,19 @@ export default function V2Page() {
         scopeRef.current.projectId !== pid ||
         scopeRef.current.userId !== uid
       ) {
+        return;
+      }
+      if (r.permissionBlocked || r.adjustment) {
+        if (r.adjustment && !keepDraft) {
+          setAdjForm({ ...blankAdjustment(r.adjustment.kind), ...(r.adjustment.lotKind ? { lotKind: r.adjustment.lotKind } : {}) });
+          setCandidate(blank(pid));
+          setDraft(null);
+          setActiveScreen('3');
+          setError(r.notice);
+        } else {
+          setError(r.permissionMessage || '当前草稿属于采购或报销。请在待办页登记资金业务。');
+          setQuestion({ field: 'direction', text: r.permissionMessage || '请使用资金登记。' });
+        }
         return;
       }
       if (!keepDraft) {
@@ -1516,6 +1564,7 @@ export default function V2Page() {
             <textarea
               aria-label="原话证据"
               placeholder="可填原话或转写文本，保留供本人核对"
+              maxLength={2000}
               value={sourceText}
               readOnly={!!draft && !['editing', 'returned'].includes(draft.status)}
               onChange={(e) => { setSourceText(e.target.value); setShowValidation(true); setCandidate((c) => ({ ...c, mergeSourceLines: undefined })); }}
@@ -1899,13 +1948,12 @@ export default function V2Page() {
                   </button>
                 )}
                 {!draft ? (
-                  <button
-                    type="button"
-                    disabled={busy || !projectId || candidate.projectId !== projectId}
-                    onClick={create}
-                  >
-                    生成草稿
-                  </button>
+                  <>
+                    <button type="button" disabled={busy || !projectId || candidate.projectId !== projectId}
+                      onClick={() => create(true)}>确认并提交审批</button>
+                    <button type="button" className="ghost" disabled={busy || !projectId || candidate.projectId !== projectId}
+                      onClick={() => create()}>仅保存草稿</button>
+                  </>
                 ) : (
                   <>
                     <button

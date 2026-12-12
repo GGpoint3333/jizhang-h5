@@ -431,13 +431,13 @@ test('A02 Browser E2E: 多行文字提取“买电表1块65元，另买胶带2�
   assert.equal(await sitePage.getByLabel('第 2 项成本').inputValue(), '10.00');
 
   const dock = await sitePage.getByTestId('bottomnav').boundingBox();
-  for (const control of [sitePage.getByLabel('第 2 项成本'), sitePage.getByText('75.00 元', { exact: true }), sitePage.getByRole('button', { name: '生成草稿' })]) {
+  for (const control of [sitePage.getByLabel('第 2 项成本'), sitePage.getByText('75.00 元', { exact: true }), sitePage.getByRole('button', { name: '仅保存草稿' })]) {
     const box = await control.boundingBox();
     assert.ok(dock && box && box.y >= 0 && box.y + box.height <= dock.y, `两行草稿被 500×881 底栏遮挡：${JSON.stringify({ box, dock })}`);
   }
 
   await sitePage.getByRole('button', { name: '确认全部明细' }).click();
-  await sitePage.getByRole('button', { name: '生成草稿' }).click();
+  await sitePage.getByRole('button', { name: '仅保存草稿' }).click();
   await sitePage.locator('[data-testid="v2-draft-status"]').waitFor();
   const statusText = await sitePage.locator('[data-testid="v2-draft-status"]').innerText();
   const m = statusText.match(/#(\d+)/);
@@ -517,7 +517,7 @@ test('A03 Browser E2E: 逐键 12.34 (第2项/旧欠/预付) 过账7734分 + reex
   assert.deepEqual(lineSeq, ['1', '12', '12.', '12.3', '12.34']);
   await sitePage.getByLabel('第 1 项规格').fill('DDS238');
 
-  await sitePage.getByRole('button', { name: '生成草稿' }).click();
+  await sitePage.getByRole('button', { name: '仅保存草稿' }).click();
   await sitePage.locator('[data-testid="v2-draft-status"]').waitFor();
   const draft1Id = Number((await sitePage.locator('[data-testid="v2-draft-status"]').innerText()).match(/#(\d+)/)[1]);
 
@@ -617,11 +617,11 @@ test('P1-1 Browser E2E: 手机草稿四位单价、零成本确认、分类过�
     await page.getByLabel('结算单价', { exact: true }).fill('0');
     await page.getByLabel('作业部位', { exact: true }).fill('=合成标记');
     await page.getByLabel('班次/备注', { exact: true }).fill('白班');
-    await page.getByRole('button', { name: '生成草稿' }).click();
+    await page.getByRole('button', { name: '仅保存草稿' }).click();
     await page.getByText(/请确认零成本结算\/备忘行/).waitFor();
     assert.equal(await page.getByTestId('v2-draft-status').count(), 0);
     await page.getByRole('checkbox', { name: /确认本行为零成本/ }).check();
-    await page.getByRole('button', { name: '生成草稿' }).click();
+    await page.getByRole('button', { name: '仅保存草稿' }).click();
     await page.getByTestId('v2-draft-status').waitFor();
     const draftId = Number((await page.getByTestId('v2-draft-status').innerText()).match(/#(\d+)/)[1]);
     await page.getByRole('button', { name: '提交财务审批' }).click();
@@ -733,4 +733,28 @@ test('P2-1 Browser E2E: 仅超管看见模型配置，接口拒绝越权和非�
     assert.equal(resp.headers()['cache-control'], 'no-store');
     assert.equal((await resp.json()).hasKey, false);
   } finally { await page.close(); }
+});
+
+test('P2-2 Browser E2E: 普通记录一键建单提审，资金句子按角色分流', async () => {
+  const site = await siteCtx.newPage();
+  try {
+    await site.goto(`${baseUrl}/v2?screen=2`);
+    await site.getByLabel('原话证据').fill('买合成原子垫片3个共8元');
+    await site.getByRole('button', { name: '从文字提取候选' }).click();
+    await site.waitForFunction(() => document.querySelector('[aria-label="成本"]')?.value === '8.00');
+    const requests = [];
+    site.on('request', (q) => {
+      const action = q.method() === 'POST' && q.url().endsWith('/api/v2') ? q.postDataJSON()?.action : null;
+      if (['create','submit','createAndSubmit'].includes(action)) requests.push(action);
+    });
+    await site.getByRole('button', { name: '确认并提交审批' }).click();
+    await site.waitForFunction(() => document.querySelector('[data-testid="v2-draft-status"]')?.textContent?.includes('待审批'));
+    assert.deepEqual(requests, ['createAndSubmit']);
+    const denied = await v2(siteCtx, 'extract', { projectId, text: '收到甲方工程款 800 元' });
+    const allowed = await v2(finCtx, 'extract', { projectId, text: '支付履约保证金 800 元' });
+    assert.equal(denied.body.permissionBlocked, true);
+    assert.deepEqual(allowed.body.adjustment, { kind: 'counterparty_out', lotKind: 'bond_out' });
+    const mixed = await v2(siteCtx, 'extract', { projectId, text: '买合成材料3个共8元，这单预付抵扣2元' });
+    assert.equal(mixed.body.adjustment, undefined);
+  } finally { await site.close(); }
 });

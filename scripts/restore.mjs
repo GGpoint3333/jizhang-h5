@@ -9,7 +9,7 @@ import {
   applyHwmFloor, getLastJournalSeq, readCommittedJournalAfter, setLastJournalSeq, sidecarPaths,
 } from '../lib/v2-store.mjs';
 import {
-  createDraft, editDraft, reextractDraft, submitDraft, decideDraft,
+  createDraft, createAndSubmitDraft, editDraft, reextractDraft, submitDraft, decideDraft,
   grantRole, revokeRole, requestPrepayUndo, decidePrepayUndo,
   registerPayment, requestAdjustment, decideAdjustment, requestAndApprove,
 } from '../lib/v2.mjs';
@@ -132,6 +132,7 @@ function dispatchReplay(db, entry, logged) {
     case 'migrateEditableItems': return migrateEditableItems(db, user);
     case 'rollbackEditableItems': return rollbackEditableItems(db, user);
     case 'uploadAttachment': return replayUploadAttachment(db, user, payload, logged);
+    case 'createAndSubmit': return createAndSubmitDraft(db, user, payload);
     case 'create': return createDraft(db, user, payload);
     case 'edit': return editDraft(db, user, payload);
     case 'reextract': return reextractDraft(db, user, payload);
