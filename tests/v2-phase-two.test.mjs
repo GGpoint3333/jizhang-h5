@@ -65,7 +65,9 @@ test('031 保留旧调整单、退款绑定和触发器，并允许正向收款'
   const oldRows = db.prepare('SELECT * FROM v2_adjustment ORDER BY id').all();
   const oldRefunds = db.prepare('SELECT * FROM v2_prepay_refund ORDER BY id').all();
   applyMigrations(db);
-  assert.deepEqual(db.prepare('SELECT * FROM v2_adjustment ORDER BY id').all(), oldRows);
+  const migratedRows = db.prepare('SELECT * FROM v2_adjustment ORDER BY id').all();
+  assert.deepEqual(migratedRows.map(({contract_total_cent, item_summary, ...row}) => row), oldRows.map((row) => ({ ...row })));
+  assert.ok(migratedRows.every((row) => row.contract_total_cent === null && row.item_summary === null));
   assert.deepEqual(db.prepare('SELECT * FROM v2_prepay_refund ORDER BY id').all(), oldRefunds);
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
   assert.throws(() => db.prepare('DELETE FROM v2_adjustment WHERE id=?').run(refund.adjustmentId), /append-only/);
@@ -380,5 +382,80 @@ test('P1-1 明示全零成本不生成现金，口述识别四位单价和工地
   assert.equal(posted.costCent, 0);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM cash_line').get().n, 0);
   assert.equal(query(db, admin, projectId, 'items', { categoryName: '小料' }).items[0].isZeroMemo, true);
+  assertLedgerInvariants(db);
+});
+
+test('033 从 032 原子升级，保留历史调整单、退款和账本金额', (t) => {
+  const { db, admin, projects, accountId } = fixture(t, 32);
+  const projectId = projects[2];
+  const input = { projectId, accountId, payDate: businessDate, reason: '隔离验收' };
+  const prepay = requestAndApprove(db, admin, { ...input, kind: 'prepay', amountCent: 6000, requestKey: randomUUID() });
+  requestAndApprove(db, admin, { ...input, kind: 'refund', amountCent: 1000,
+    sourceCashLineId: prepay.cashLineIds[0], requestKey: randomUUID() });
+  approveDraft(db, admin, projectId, accountId, { item: '合成定额', amount: 500, paid: null });
+  const snapshot = () => ({
+    adjustments: db.prepare('SELECT id,kind,status,receipt_json FROM v2_adjustment ORDER BY id').all(),
+    refunds: db.prepare('SELECT * FROM v2_prepay_refund ORDER BY id').all(),
+    prepays: db.prepare('SELECT * FROM v_prepay_paid ORDER BY cash_line_id').all(),
+    cash: db.prepare('SELECT * FROM posted_cash ORDER BY id').all(),
+    costs: db.prepare('SELECT * FROM posted_allocation ORDER BY event_id,basis,line_key').all(),
+  });
+  const before = snapshot();
+  const migration = readFileSync(new URL('../db/migrations/033_v21_counterparty_and_agent_pay.sql', import.meta.url), 'utf8');
+  assert.throws(() => tx(db, () => {
+    db.exec(migration);
+    throw new Error('synthetic rollback');
+  }), /synthetic rollback/);
+  assert.equal(db.prepare('SELECT MAX(version) AS n FROM schema_migration').get().n, 32);
+  assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='v2_counterparty_lot'").get(), undefined);
+  assert.deepEqual(snapshot(), before);
+
+  applyMigrations(db);
+  applyMigrations(db);
+  assert.deepEqual(snapshot(), before);
+  assert.equal(db.prepare('SELECT MAX(version) AS n FROM schema_migration').get().n, 33);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+  const metadata = db.prepare('SELECT contract_total_cent,item_summary FROM v2_adjustment ORDER BY id').all();
+  assert.ok(metadata.length > 0 && metadata.every((r) => r.contract_total_cent === null && r.item_summary === null));
+  assertLedgerInvariants(db);
+});
+
+test('033 只接受同项目有效往来，代付金额有上限，超额及重复核销被拒', (t) => {
+  const { db, admin, projects, accountId } = fixture(t);
+  const projectId = projects[2];
+  const [otherProject] = projects;
+  const cost = approveDraft(db, admin, projectId, accountId, { item: '合成工程材料', amount: 8000, paid: null });
+  const source = cost.receipts[0].eventId;
+  const addLot = db.prepare(`INSERT INTO v2_counterparty_lot
+    (project_id, lot_no, lot_kind, direction, counterparty, source_event_id, principal_cent, created_by)
+    VALUES (?, ?, 'agent_payable', 'payable', '合成代付供应商', ?, ?, ?)`);
+  const lotId = Number(addLot.run(projectId, 'TEST-033-1', source, 6000, admin.id).lastInsertRowid);
+  assert.throws(() => addLot.run(projectId, 'TEST-033-2', source, 2001, admin.id), /COUNTERPARTY_AGENT_LIMIT/);
+  assert.throws(() => addLot.run(otherProject, 'TEST-033-3', source, 10, admin.id), /COUNTERPARTY_SOURCE/);
+  const settle = db.prepare(`INSERT INTO v2_counterparty_settle
+    (project_id,lot_id,settle_event_id,amount_cent,created_by) VALUES (?,?,?,?,?)`);
+  const spend = (amountCent, pid=projectId) => requestAndApprove(db, admin, {
+    kind: 'standalone', projectId: pid, accountId, amountCent,
+    reason: '隔离测试代付偿还', payDate: businessDate, requestKey: randomUUID(),
+  }).eventIds[0];
+
+  const part = spend(2500);
+  settle.run(projectId, lotId, part, 2500, admin.id);
+  const balance = () => ({ ...db.prepare('SELECT status,outstanding_cent FROM v2_counterparty_balance WHERE id=?').get(lotId) });
+  assert.deepEqual(balance(), { status: 'open', outstanding_cent: 3500 });
+  assert.throws(() => settle.run(projectId, lotId, part, 2500, admin.id), /UNIQUE/);
+  assert.throws(() => tx(db, () => settle.run(projectId, lotId, spend(3501), 3501, admin.id)), /COUNTERPARTY_OVERAPPLY/);
+  assert.throws(() => tx(db, () => settle.run(projectId, lotId, spend(100, otherProject), 100, admin.id)), /COUNTERPARTY_SETTLEMENT_SOURCE/);
+  const final = spend(3500);
+  settle.run(projectId, lotId, final, 3500, admin.id);
+  assert.deepEqual(balance(), { status: 'settled', outstanding_cent: 0 });
+  const reverse = (targetEventId) => requestAndApprove(db, admin, {
+    projectId, kind: 'reversal', targetEventId, reason: '隔离测试冲销', requestKey: randomUUID(),
+  });
+  assert.throws(() => reverse(source), /COUNTERPARTY_SETTLEMENT_EXISTS/);
+  reverse(final);
+  assert.deepEqual(balance(), { status: 'open', outstanding_cent: 3500 });
+  assert.throws(() => db.prepare('UPDATE v2_counterparty_settle SET amount_cent=10 WHERE settle_event_id=?').run(part), /COUNTERPARTY_IMMUTABLE/);
   assertLedgerInvariants(db);
 });

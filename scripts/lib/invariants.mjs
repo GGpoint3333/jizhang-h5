@@ -12,6 +12,12 @@ export function assertLedgerInvariants(db) {
   const cols = db.prepare("PRAGMA table_info(payment_link)").all().map((c) => c.name);
   const activeLinkWhere = cols.includes('revoked_at') ? 'l.revoked_at IS NULL' : '1=1';
 
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='view' AND name='v2_counterparty_balance'").get()) {
+    const invalid = db.prepare(`SELECT id FROM v2_counterparty_balance WHERE outstanding_cent < 0
+       OR status <> CASE WHEN outstanding_cent = 0 THEN 'settled' ELSE 'open' END`).all();
+    assert.deepEqual(invalid, [], 'Counterparty outstanding balance or status mismatch');
+  }
+
   // 1. 每个项目：Σ posted_allocation(basis='cost') = 所有已过账事件 allocation(basis='cost').total_cent 之和
   // 且每个 allocation 的 allocation_line 之和等于 allocation.total_cent
   const allocMismatches = db.prepare(`
