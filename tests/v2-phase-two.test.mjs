@@ -9,17 +9,18 @@ import {
   createDraft, decideAdjustment, decideDraft, factQuery, grantRole, ledgerDetail, readDraft,
   recentDuplicate, registerPayment, requestAndApprove, submitDraft,
 } from '../lib/v2.mjs';
+import { lineCostMilli, units4 } from '../lib/money.mjs';
 import { queryText } from '../lib/v2-query.mjs';
 import { extractCandidate } from '../lib/v2-extract.mjs';
 import { assertLedgerInvariants } from '../scripts/lib/invariants.mjs';
 
-function fixture(t, legacy = false) {
+function fixture(t, legacyVersion = null) {
   const db = openDb(':memory:');
   t.after(() => db.close());
   initSchema(db);
-  if (legacy) {
+  if (legacyVersion != null) {
     const dir = new URL('../db/migrations/', import.meta.url);
-    for (const file of readdirSync(dir).filter((name) => name.endsWith('.sql') && Number(name.slice(0, 3)) <= 30).sort()) {
+    for (const file of readdirSync(dir).filter((name) => name.endsWith('.sql') && Number(name.slice(0, 3)) <= legacyVersion).sort()) {
       tx(db, () => {
         db.exec(readFileSync(new URL(file, dir), 'utf8'));
         db.prepare('INSERT OR IGNORE INTO schema_migration(version,name) VALUES(?,?)').run(Number(file.slice(0, 3)), file);
@@ -55,7 +56,7 @@ function approveDraft(db, actor, projectId, accountId, { item, amount, paid, kin
 }
 
 test('031 保留旧调整单、退款绑定和触发器，并允许正向收款', (t) => {
-  const { db, admin, projects, accountId, finance, manager } = fixture(t, true);
+  const { db, admin, projects, accountId, finance, manager } = fixture(t, 30);
   const projectId = projects[2];
   const pay = { projectId, accountId, payDate: businessDate, reason: '合成验收' };
   const prepaid = requestAndApprove(db, admin, { ...pay, kind: 'prepay', amountCent: 200000, requestKey: randomUUID() });
@@ -219,4 +220,64 @@ test('指定日期查账取闭区间，含结束日；非法范围不会查询�
     assert.equal(Object.hasOwn(answer, 'cashOutflowCent'), false);
   }
   assert.throws(() => ask('12月1日至12月3日花了多少钱', manager), /DENIED/);
+});
+
+
+test('032 从 031 回填唯一类别，历史多类保留原分摊，回滚保留原数据', (t) => {
+  const { db, admin, projects, accountId } = fixture(t, 31);
+  const projectId = projects[2];
+  const legacy = approveDraft(db, admin, projectId, accountId, { item: '历史唯一类别', amount: 130, paid: null });
+  const category = db.prepare("SELECT id FROM category WHERE project_id=? AND code=?");
+  const miscId = category.get(projectId, '其他杂费').id;
+  const laborId = category.get(projectId, '人工').id;
+  const mixedEventId = tx(db, () => {
+    const docId = db.prepare("INSERT INTO business_doc(project_id,recorder,business_no,description) VALUES(?,?,?,?)")
+      .run(projectId, admin.id, 'SYN-032-MIXED', '合成多类').lastInsertRowid;
+    const eventId = db.prepare(`INSERT INTO ledger_event(doc_id,project_id,revision,kind,business_date,request_key,payload_hash,actor_id)
+       VALUES(?,?,1,'cost_only',?,?,?,?)`).run(docId, projectId, businessDate, 'syn-032-mixed', 'synthetic', admin.id).lastInsertRowid;
+    const groupId = db.prepare("INSERT INTO allocation(project_id,event_id,basis,total_cent,method) VALUES(?,?,'cost',100,'manual')")
+      .run(projectId, eventId).lastInsertRowid;
+    const addAllocation = db.prepare('INSERT INTO allocation_line(group_id,project_id,line_key,category_id,amount_cent) VALUES(?,?,?,?,?)');
+    addAllocation.run(groupId, projectId, '0', miscId, 40);
+    addAllocation.run(groupId, projectId, '1', laborId, 60);
+    db.prepare('INSERT INTO item_line(event_id,item_name,qty_hundredth,buy_unit_cent,settle_unit_cent,line_cost_cent) VALUES(?,?,?,?,?,?)')
+      .run(eventId, '历史整单分摊', 100, 100, 120, 100);
+    db.prepare("UPDATE ledger_event SET state='posted',posted_at=CURRENT_TIMESTAMP WHERE id=?").run(eventId);
+    return Number(eventId);
+  });
+  const legacyEventId = legacy.receipts.find((row) => row.role === 'cost').eventId;
+  const before = db.prepare("SELECT category_id,SUM(amount_cent) AS cents FROM posted_allocation WHERE basis='cost' GROUP BY category_id ORDER BY category_id").all();
+  const migration = readFileSync(new URL('../db/migrations/032_v21_categories_and_lines.sql', import.meta.url), 'utf8');
+  assert.throws(() => tx(db, () => {
+    db.exec(migration);
+    throw new Error('synthetic rollback');
+  }), /synthetic rollback/);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM pragma_table_info('item_line') WHERE name='category_id'").get().n, 0);
+  assert.deepEqual(db.prepare("SELECT category_id,SUM(amount_cent) AS cents FROM posted_allocation WHERE basis='cost' GROUP BY category_id ORDER BY category_id").all(), before);
+
+  applyMigrations(db);
+  applyMigrations(db);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+  const migrated = db.prepare('SELECT category_id,buy_unit_milli,settle_unit_milli FROM item_line WHERE event_id=?');
+  assert.equal(migrated.get(legacyEventId).category_id, category.get(projectId, '小料').id);
+  assert.deepEqual({ ...migrated.get(mixedEventId) }, { category_id: null, buy_unit_milli: 10000, settle_unit_milli: 12000 });
+  assert.equal(db.prepare('SELECT is_cost_category FROM category WHERE project_id=? AND code=?').get(projectId, '保证金').is_cost_category, 0);
+  const after = db.prepare('SELECT category_id,SUM(amount_cent) AS cents FROM v_v2_cost_by_category GROUP BY category_id ORDER BY category_id').all();
+  assert.deepEqual(after, before);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM v_v2_cost_by_category WHERE event_id=? AND item_line_id IS NULL').get(mixedEventId).n, 2);
+  assert.throws(() => db.prepare('UPDATE item_line SET work_part=? WHERE event_id=?').run('禁止覆盖', legacyEventId), /posted lines immutable/);
+  assertLedgerInvariants(db);
+});
+
+test('万分元单价按明细精确四舍五入到分', () => {
+  assert.equal(units4('0.433'), 4330);
+  assert.equal(units4('136.833'), 1368330);
+  assert.equal(lineCostMilli(300, units4('0.433')), 130);
+  assert.equal(lineCostMilli(100, units4('136.833')), 13683);
+  assert.equal(lineCostMilli(100, units4('0.005')), 1);
+  assert.equal(lineCostMilli(100, 0), 0);
+  assert.throws(() => units4('1.00001'), /PRECISION/);
+  assert.throws(() => units4('900719925474.0992'), /OVERFLOW/);
+  assert.throws(() => lineCostMilli(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER), /OVERFLOW/);
 });
