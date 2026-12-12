@@ -250,7 +250,7 @@ test('A01 Browser E2E: A->B 与 A->B->A 迟到响应拦截（3s delay）+ 500x88
   for (const loc of [
     page.locator('[data-testid="v2-active-project-name"]'),
     page.getByLabel('成本'),
-    page.getByRole('button', { name: '生成草稿' }),
+    page.getByRole('button', { name: '仅保存草稿' }),
   ]) {
     const box = await loc.boundingBox();
     assert.ok(box && box.width > 0 && box.height > 0, 'Element must have non-zero boundingBox');
@@ -715,7 +715,7 @@ test('V4-NEW-2 + V4-NEW-7 + V4-NEW-8(2) Browser E2E: 屏3退款选源预付审�
   await sitePg.getByLabel('整单结算参考').fill('600.00');
   await sitePg.getByLabel('整单结算参考').blur();
   await sitePg.getByRole('button', { name: '确认全部明细' }).click();
-  await sitePg.getByRole('button', { name: '生成草稿' }).click();
+  await sitePg.getByRole('button', { name: '仅保存草稿' }).click();
   await sitePg.locator('[data-testid="v2-draft-status"]').waitFor();
   const draftTxt = await sitePg.locator('[data-testid="v2-draft-status"]').innerText();
   const draftId = Number(draftTxt.match(/#(\d+)/)[1]);
