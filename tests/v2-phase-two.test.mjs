@@ -159,14 +159,18 @@ test('B90-05/10 已过账资金调整按类型、说明和往来方可查，管�
 
 
 test('指定日期查账取闭区间，含结束日；非法范围不会查询全期', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-12T04:00:00Z') });
   const { db, admin, projects, accountId, manager } = fixture(t);
   const projectId = projects[2];
-  const year = businessDate.slice(0, 4);
-  for (const [day, costCent, paidCent] of [['01', 1000, 100], ['03', 1500, 200], ['04', 5000, 500]]) {
+  const year = '2026';
+  for (const [businessDate, costCent, paidCent] of [
+    ['2025-12-20', 9000, 900], ['2026-11-30', 8000, 800], ['2026-12-01', 1000, 100],
+    ['2026-12-03', 1500, 200], ['2026-12-04', 5000, 500],
+  ]) {
     const draft = createDraft(db, admin, {
       kind: 'purchase', sourceText: null,
       candidate: { ...emptyFields, projectId, item: '合成地板', unit: '批', quantity: '1',
-        businessDate: `${year}-12-${day}`, costCent, paidCent, accountId },
+        businessDate, costCent, paidCent, accountId },
     });
     const pending = submitDraft(db, admin, { draftId: draft.draftId, expectedRevision: draft.revision, requestKey: randomUUID() });
     decideDraft(db, admin, { draftId: draft.draftId, expectedRevision: pending.revision, approved: true, note: null, requestKey: randomUUID() });
@@ -175,22 +179,37 @@ test('指定日期查账取闭区间，含结束日；非法范围不会查询�
   for (const text of [
     '12月1日至12月3日花了多少钱',
     '这个项目从12月1日至12月3日花了多少钱',
+    '这个项目12/1至12/3花了多少钱',
+    '这个项目2026.12.1到2026.12.3花了多少钱',
+    '这个项目12月1到12月3花了多少钱',
     `${year}-12-01到${year}-12-03花了多少钱`,
     `${year}-12-01-${year}-12-03花了多少钱`,
     `${year}/12/1~${year}/12/3花了多少钱`,
     `${year}年12月1日—${year}年12月3日花了多少钱`,
   ]) {
     const answer = ask(text);
-    assert.deepEqual([answer.costCent, answer.cashOutflowCent, answer.periodTo], [2500, 300, `${year}-12-03`], text);
+    assert.deepEqual([answer.costCent, answer.cashOutflowCent, answer.periodFrom, answer.periodTo], [2500, 300, `${year}-12-01`, `${year}-12-03`], text);
   }
   const single = ask('12月3日花了多少钱');
   assert.deepEqual([single.costCent, single.cashOutflowCent], [1500, 200]);
   assert.equal(ask('12月1日至12月3日合成地板成本').rows.length, 2);
-  assert.equal(ask('这个项目花了多少钱').costCent, 7500);
+  const slashDay = ask('这个项目12/1花了多少钱');
+  assert.deepEqual([slashDay.periodFrom, slashDay.periodTo, slashDay.costCent, slashDay.cashOutflowCent],
+    ['2026-12-01', '2026-12-01', 1000, 100]);
+  for (const period of ['本年度', '本年', '今年']) {
+    const annual = ask(`这个项目${period}花了多少钱`);
+    assert.deepEqual([annual.periodFrom, annual.periodTo, annual.costCent, annual.cashOutflowCent],
+      ['2026-01-01', '2026-12-12', 15500, 1600]);
+  }
+  const all = ask('这个项目花了多少钱');
+  assert.deepEqual([all.periodLabel, all.costCent, all.cashOutflowCent], ['全项目累计', 24500, 2500]);
   for (const text of [
     '2026年2月30日花了多少钱', '12月5日至12月1日花了多少钱', '上周花了多少钱',
     '12月1日之后花了多少钱', '12月1日至花了多少钱', '2026-12花了多少钱', '前天到今天花了多少钱',
-    '这个项目12/1至12/3花了多少钱', '这个项目十二月一日至十二月三日花了多少钱',
+    '这个项目十二月一日至十二月三日花了多少钱',
+    '这个项目2026.2.30花了多少钱', '这个项目12/32花了多少钱', '这个项目上年度花了多少钱',
+    '这个项目近7天花了多少钱', '这个项目12/1到花了多少钱', '这个项目今年到12/1花了多少钱',
+    '这个项目2026/12.1花了多少钱', '这个项目12/1/2花了多少钱',
     '这个项目7天内花了多少钱', '这个项目12月3日为止花了多少钱', '这个项目从12月1日开始花了多少钱',
     '这个项目7 天以内花了多少钱', '这个项目从昨天开始花了多少钱', '这个项目12月3日， 为止花了多少钱',
   ]) {
