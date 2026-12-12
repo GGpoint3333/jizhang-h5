@@ -9,6 +9,7 @@ import {
   createDraft, decideAdjustment, decideDraft, factQuery, grantRole, ledgerDetail, readDraft,
   recentDuplicate, registerPayment, requestAndApprove, submitDraft,
 } from '../lib/v2.mjs';
+import { queryText } from '../lib/v2-query.mjs';
 import { extractCandidate } from '../lib/v2-extract.mjs';
 import { assertLedgerInvariants } from '../scripts/lib/invariants.mjs';
 
@@ -81,9 +82,8 @@ test('031 保留旧调整单、退款绑定和触发器，并允许正向收款'
   assert.equal(query(db, admin, projectId, 'cashNet').totalCent, -7590531);
   assert.equal(query(db, admin, projectId, 'cost').totalCent, 0);
   const managerRows = query(db, manager, projectId, 'items', { browse: true, kind: 'income' }).cashRecords;
-  assert.equal(managerRows.length, 1);
-  assert.equal('amountCent' in managerRows[0], false);
-  assert.equal('amountCent' in ledgerDetail(db, manager, { projectId, businessNo: receipt.businessNo }), false);
+  assert.deepEqual(managerRows, []);
+  assert.throws(() => ledgerDetail(db, manager, { projectId, businessNo: receipt.businessNo }), /NOT_FOUND/);
   assertLedgerInvariants(db);
 });
 
@@ -155,4 +155,45 @@ test('B90-05/10 已过账资金调整按类型、说明和往来方可查，管�
     assert.deepEqual(query(db, manager, projectId, 'items', { browse: true, keyword: reason }).cashRecords, []);
   }
   assertLedgerInvariants(db);
+});
+
+
+test('指定日期查账取闭区间，含结束日；非法范围不会查询全期', (t) => {
+  const { db, admin, projects, accountId, manager } = fixture(t);
+  const projectId = projects[2];
+  const year = businessDate.slice(0, 4);
+  for (const [day, costCent, paidCent] of [['01', 1000, 100], ['03', 1500, 200], ['04', 5000, 500]]) {
+    const draft = createDraft(db, admin, {
+      kind: 'purchase', sourceText: null,
+      candidate: { ...emptyFields, projectId, item: '合成地板', unit: '批', quantity: '1',
+        businessDate: `${year}-12-${day}`, costCent, paidCent, accountId },
+    });
+    const pending = submitDraft(db, admin, { draftId: draft.draftId, expectedRevision: draft.revision, requestKey: randomUUID() });
+    decideDraft(db, admin, { draftId: draft.draftId, expectedRevision: pending.revision, approved: true, note: null, requestKey: randomUUID() });
+  }
+  const ask = (text, user = admin) => queryText(db, user, { projectId, conversationId: randomUUID(), text });
+  for (const text of [
+    '12月1日至12月3日花了多少钱',
+    `${year}-12-01到${year}-12-03花了多少钱`,
+    `${year}-12-01-${year}-12-03花了多少钱`,
+    `${year}/12/1~${year}/12/3花了多少钱`,
+    `${year}年12月1日—${year}年12月3日花了多少钱`,
+  ]) {
+    const answer = ask(text);
+    assert.deepEqual([answer.costCent, answer.cashOutflowCent, answer.periodTo], [2500, 300, `${year}-12-03`], text);
+  }
+  const single = ask('12月3日花了多少钱');
+  assert.deepEqual([single.costCent, single.cashOutflowCent], [1500, 200]);
+  assert.equal(ask('12月1日至12月3日合成地板成本').rows.length, 2);
+  assert.equal(ask('这个项目花了多少钱').costCent, 7500);
+  for (const text of [
+    '2026年2月30日花了多少钱', '12月5日至12月1日花了多少钱', '上周花了多少钱',
+    '12月1日之后花了多少钱', '12月1日至花了多少钱', '2026-12花了多少钱', '前天到今天花了多少钱',
+  ]) {
+    const answer = ask(text);
+    assert.equal(answer.status, 'needDateClarification', text);
+    assert.equal(Object.hasOwn(answer, 'costCent'), false);
+    assert.equal(Object.hasOwn(answer, 'cashOutflowCent'), false);
+  }
+  assert.throws(() => ask('12月1日至12月3日花了多少钱', manager), /DENIED/);
 });

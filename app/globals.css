@@ -538,8 +538,7 @@ button.danger:hover:not(:disabled) { background: #FEE2E2; }
 .v2-detail-link { color: var(--primary-hover); background: transparent; padding: 3px 7px; }
 .v2-detail-link:hover:not(:disabled) { color: var(--primary-hover); background: var(--accent-soft); }
 
-.v2-validation { scroll-margin-bottom: 150px; }
-.shark-shell [aria-invalid="true"] { border-color: #b91c1c; }
+[data-testid="v2-draft"] [aria-invalid="true"]:enabled { border-color: #b91c1c; }
 
 @media (max-height: 480px) {
   .v2-submit-bar { position: static; }

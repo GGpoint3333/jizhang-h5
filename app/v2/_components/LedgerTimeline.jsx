@@ -1,6 +1,5 @@
+import { adjustmentLabels } from '../../../lib/v2-labels.mjs';
 import { money } from '../../../lib/money.mjs';
-
-const cashLabels = { prepay: '预付登记', standalone_payment: '独立付款', income: '项目收款', refund: '预付退款' };
 
 export const metricLabels = {
   items: '全部明细', cost: '累计成本', cash: '现金流出', cashNet: '净现金', ownPaid: '本单实付',
@@ -18,7 +17,7 @@ export default function LedgerTimeline({ facts, documents, cashRecords = [], mas
   const rowsByNumber = (f) => f.businessNo;
   const showRow = (f) => {
     const isCash = Boolean(f.kind);
-    const name = isCash ? cashLabels[f.kind] : f.item;
+    const name = isCash ? (adjustmentLabels[f.kind] || '资金调整') : f.item;
     return (
       <article className="shark-line-row" key={`${f.businessNo}/${f.lineIndex ?? 0}`}>
         <span className="shark-cat-icon" aria-hidden="true">{name?.[0] || '料'}</span>

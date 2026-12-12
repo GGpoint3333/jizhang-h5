@@ -29,7 +29,7 @@ export default function MoneyInput({
   placeholder,
   style,
   disabled = false,
-  invalid,
+  invalid = false,
 }) {
   const [text, setText] = useState(() => (valueCent == null ? '' : money(valueCent)));
   const focusedRef = useRef(false);

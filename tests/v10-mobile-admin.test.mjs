@@ -147,7 +147,7 @@ test('V10: 空库纯前端建项目、授权、过账与移动端脱敏', { time
   await site.getByTestId('v2-draft-status').waitFor();
   assert.equal(await site.getByTestId('screen-5').count(), 0);
   await click(site, '提交财务审批');
-  await status.getByText(/pending/).waitFor();
+  await status.getByText(/待审批/).waitFor();
 
   const fin = await login('v10-local-finance');
   const pending = fin.getByTestId('v2-pending').locator('article').filter({ hasText: '螺栓' });
@@ -249,7 +249,7 @@ test('V10: 空库纯前端建项目、授权、过账与移动端脱敏', { time
   await click(admin, '提交登记（待老板审批）');
   const incoming = admin.getByTestId('v2-adjustments').locator('article').filter({ hasText: '合成甲方' });
   await incoming.getByRole('button', { name: '批准调整' }).click();
-  await incoming.getByText(/approved/).waitFor();
+  await incoming.getByText(/已过账/).waitFor();
   await click(admin, '⑤ 查账');
   await click(admin, '净现金');
   await admin.getByText('现金流入（收款/退款回流）：+123.45 元', { exact: true }).waitFor();

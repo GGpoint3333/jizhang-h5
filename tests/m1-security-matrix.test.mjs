@@ -472,3 +472,43 @@ test('Batch 5: ADV-3 queryText secret project isolation, NEW-7 404 enumeration +
   assert.equal(attList.status, 200);
   assert.equal(attList.body.attachments.length, 1);
 });
+
+test('CSV 与查账共享项目和行级范围，按角色移除金额字段', async () => {
+  const adjustment = await clients.owner.v2('requestAndApprove', {
+    kind: 'standalone', projectId: pA, accountId: acc, amountCent: 1234, payDate: '2026-12-11',
+    counterparty: '合成付款方', reason: 'CSV 合成验收', requestKey: 'm1-csv-cash',
+  });
+  assert.ok(adjustment.ok, JSON.stringify(adjustment.body));
+  const detail = await clients.owner.req(`/api/v2?resource=ledgerDetail&projectId=${pA}&businessNo=${adjustment.body.businessNo}`);
+  assert.equal(detail.status, 200);
+  assert.equal(detail.body.amountCent, -1234);
+  for (const role of ['admin', 'owner', 'finance', 'manager', 'site', 'employee']) {
+    const response = await clients[role].req(`/api/v2/export?projectId=${pA}`);
+    const source = await clients[role].v2('query', { projectId: pA, metric: 'items', item: null, browse: true });
+    assert.equal(response.status, 200, role);
+    assert.equal(source.status, 200, role);
+    const [header, ...rows] = response.text.trimEnd().split('\r\n');
+    const financial = ['admin', 'owner', 'finance'].includes(role);
+    assert.equal(rows.length, source.body.items.length + (financial ? source.body.cashRecords.length : 0), role);
+    assert.match(header, /业务日期.*业务号.*供应商.*签收人/);
+    if (financial) {
+      assert.match(header, /结算参考总额（元）.*现金变动（元）/);
+      assert.ok(rows.some((row) => row.includes('"独立付款"') && row.includes('"-12.34"')), role);
+    } else {
+      assert.doesNotMatch(header, /结算|现金|实付/);
+      assert.ok(rows.every((row) => !row.includes('合成付款方')), role);
+    }
+    if (role === 'manager') assert.doesNotMatch(header, /成本|单价|金额/);
+    if (role === 'site') {
+      assert.ok(rows.some((row) => row.includes('分配电缆') && row.includes('"33.00"')));
+      assert.ok(rows.every((row) => !row.includes('未分配电缆')));
+    }
+    if (role === 'employee') assert.ok(rows.every((row) => !row.includes('分配电缆')));
+  }
+  const filtered = await clients.owner.req(`/api/v2/export?projectId=${pA}&keyword=${encodeURIComponent('分配电缆')}`);
+  assert.equal(filtered.status, 200);
+  assert.match(filtered.text, /分配电缆/);
+  assert.doesNotMatch(filtered.text, /合成线管/);
+  const denied = await clients.site.req(`/api/v2/export?projectId=${pB}`);
+  assert.equal(denied.status, 403);
+});
