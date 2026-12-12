@@ -15,6 +15,7 @@ import { extractCandidate } from '@/lib/v2-extract.mjs';
 import { shadowCompare } from '@/lib/v2-shadow.mjs';
 import { queryText } from '@/lib/v2-query.mjs';
 import { v2Invoices, v2SaveInvoice } from '@/lib/v2-invoice.mjs';
+import { getImportBatch, editImportRow, commitImport, rollbackImport } from '@/lib/v2-excel-import.mjs';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -26,6 +27,9 @@ export async function GET(req) {
   const url = new URL(req.url);
   try {
     const resource = url.searchParams.get('resource');
+    if (resource === 'importBatch') return json(getImportBatch(d, user, {
+      projectId: Number(url.searchParams.get('projectId')), batchId: Number(url.searchParams.get('batchId')),
+    }));
     if (resource === 'ledgerDetail') return json(ledgerDetail(d, user, {
       projectId: Number(url.searchParams.get('projectId')), businessNo: url.searchParams.get('businessNo'),
     }));
@@ -59,6 +63,9 @@ export async function POST(req) {
   const b = await body(req);
   try {
     switch (b.action) {
+      case 'editImportRow': return json(editImportRow(d, user, b.input));
+      case 'commitImport': return json(commitImport(d, user, b.input));
+      case 'rollbackImport': return json(rollbackImport(d, user, b.input));
       case 'createProject': return json(adminCreateProject(d, user, b.input), 201);
       case 'createAccount': return json(adminCreateAccount(d, user, b.input), 201);
       case 'linkAccount': return json(adminLinkAccount(d, user, b.input));

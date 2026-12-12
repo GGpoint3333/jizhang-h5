@@ -413,7 +413,7 @@ test('033 从 032 原子升级，保留历史调整单、退款和账本金额',
   applyMigrations(db);
   applyMigrations(db);
   assert.deepEqual(snapshot(), before);
-  assert.equal(db.prepare('SELECT MAX(version) AS n FROM schema_migration').get().n, 33);
+  assert.equal(db.prepare('SELECT version FROM schema_migration WHERE version=33').get()?.version, 33);
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
   assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
   const metadata = db.prepare('SELECT contract_total_cent,item_summary FROM v2_adjustment ORDER BY id').all();

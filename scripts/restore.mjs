@@ -18,6 +18,7 @@ import {
   applyCreateUserWithHash, applyResetPasswordWithHash,
 } from '../lib/v2-admin.mjs';
 import { v2SaveInvoice } from '../lib/v2-invoice.mjs';
+import { recordImportPreview, editImportRow, commitImport, rollbackImport } from '../lib/v2-excel-import.mjs';
 import { migrateEditableItems, rollbackEditableItems } from '../lib/v2-items-migration.mjs';
 import { audit } from '../lib/audit.mjs';
 import { assertLedgerInvariants } from './lib/invariants.mjs';
@@ -115,6 +116,10 @@ function dispatchReplay(db, entry, logged) {
   const user = resolveUser(db, entry.actor_id);
   const payload = JSON.parse(entry.payload_json);
   switch (entry.action) {
+    case 'recordImportPreview': return recordImportPreview(db, user, payload);
+    case 'editImportRow': return editImportRow(db, user, payload.x, payload.at);
+    case 'commitImport': return commitImport(db, user, payload.x, payload.at);
+    case 'rollbackImport': return rollbackImport(db, user, payload.x, payload.at);
     case 'createProject': return adminCreateProject(db, user, payload);
     case 'createAccount': return adminCreateAccount(db, user, payload);
     case 'linkAccount': return adminLinkAccount(db, user, payload);
