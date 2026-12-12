@@ -1,6 +1,7 @@
+import { useState } from 'react';
 import { Amount } from './LedgerTimeline';
 
-export const ledgerKinds = { purchase: '采购', reimbursement: '报销', income: '项目收款', refund: '预付退款' };
+export const ledgerKinds = { purchase: '采购', reimbursement: '报销', income: '项目收款', refund: '预付退款', prepay: '预付登记', standalone_payment: '独立付款' };
 
 export function LedgerFilters({ canSort, onApply }) {
   const apply = (event) => {
@@ -18,7 +19,7 @@ export function LedgerFilters({ canSort, onApply }) {
     <details className="shark-card v2-ledger-filters">
       <summary>筛选与排序</summary>
       <form onSubmit={apply}>
-        <label className="field"><span>关键词</span><input name="keyword" placeholder="品名、业务号、供应商" maxLength={100} /></label>
+        <label className="field"><span>关键词</span><input name="keyword" placeholder="品名、业务号、说明、往来方" maxLength={100} /></label>
         <div className="shark-grid">
           <label className="field"><span>起始日期</span><input name="dateFrom" type="date" /></label>
           <label className="field"><span>结束日期</span><input name="dateTo" type="date" /></label>
@@ -41,6 +42,7 @@ export function LedgerFilters({ canSort, onApply }) {
 }
 
 export function LedgerDetail({ detail, busy, onClose, onReverse, maskAmounts }) {
+  const [reasonError, setReasonError] = useState('');
   return (
     <section id="v2-ledger-detail" aria-label="单据详情" className="shark-card v2-ledger-detail" data-testid="v2-ledger-detail">
       <div className="shark-card-head"><h3>单据详情</h3><button type="button" className="ghost" onClick={onClose}>关闭详情</button></div>
@@ -52,7 +54,7 @@ export function LedgerDetail({ detail, busy, onClose, onReverse, maskAmounts }) 
           {!maskAmounts && 'costCent' in row && <> · 行成本 <Amount cents={row.costCent} /></>}
         </p>
       ))}
-      {!maskAmounts && 'amountCent' in detail && <p>本笔收款 <Amount cents={detail.amountCent} /></p>}
+      {!maskAmounts && 'amountCent' in detail && <p>现金变动 <Amount cents={detail.amountCent} /></p>}
       {!maskAmounts && 'paidCent' in detail && <p>本单实付 <Amount cents={detail.paidCent} /></p>}
       {!maskAmounts && detail.note && <p>备注：{detail.note}</p>}
       <p>附件</p>
@@ -60,17 +62,21 @@ export function LedgerDetail({ detail, busy, onClose, onReverse, maskAmounts }) 
         ? <ul>{detail.attachments.map((a) => <li key={a.id}><a href={`/api/v2/attachment?id=${a.id}`}>附件 #{a.id} · {a.mediaType}</a></li>)}</ul>
         : <p className="muted">{detail.attachments ? '暂无附件' : '附件暂未载入'}</p>}
       {!maskAmounts && detail.targetEventId && (
-        <form onSubmit={(event) => {
+        <form noValidate onSubmit={(event) => {
           event.preventDefault();
           const input = event.currentTarget.elements.namedItem('reason');
           const reason = input.value.trim();
           if (reason.length < 2) {
-            input.setCustomValidity('请填写至少两字的冲销原因。');
-            input.reportValidity();
-          } else onReverse(detail, reason);
+            setReasonError(reason ? '红字冲销原因至少填写两字' : '请填写红字冲销原因');
+            input.focus();
+          } else {
+            setReasonError('');
+            onReverse(detail, reason);
+          }
         }}>
-          <label className="field"><span>冲销原因（至少两字）</span><input name="reason" minLength={2} maxLength={500} required onInput={(event) => event.currentTarget.setCustomValidity('')} /></label>
+          <label className="field"><span>冲销原因（至少两字）</span><input name="reason" maxLength={500} aria-required="true" aria-invalid={!!reasonError} aria-describedby={reasonError ? 'reversal-error' : undefined} onInput={() => setReasonError('')} /></label>
           <button className="danger" disabled={busy}>红字冲销作废</button>
+          {reasonError && <p id="reversal-error" role="alert">{reasonError}</p>}
         </form>
       )}
     </section>

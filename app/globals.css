@@ -407,6 +407,8 @@ button.success, .btn-success {
 }
 
 /* 底部固定导航（鲨鱼风：工作台 / 中央凸起蓝色圆形记账按钮 / 我的） */
+:root { --bottom-nav-height: 58px; --bottom-nav-gap: 14px; }
+
 .bottomnav {
   position: fixed;
   left: 0;
@@ -419,7 +421,7 @@ button.success, .btn-success {
   display: flex;
   justify-content: space-around;
   align-items: center;
-  height: 58px;
+  height: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom, 0px));
   padding-bottom: env(safe-area-inset-bottom, 0);
   max-width: 500px;
   margin: 0 auto;
@@ -460,7 +462,8 @@ button.success, .btn-success {
 }
 
 :root { --dock-height: 58px; }
-.shark-shell, .wrap { padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px)); }
+.wrap { padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px)); }
+.shark-shell { padding-bottom: calc(var(--bottom-nav-height) + var(--bottom-nav-gap) + 96px + env(safe-area-inset-bottom, 0px)); }
 .bottomnav { height: calc(var(--dock-height) + env(safe-area-inset-bottom, 0px)); }
 .topbar { min-height: 44px; padding-block: 6px; }
 .topbar a { max-width: 36%; overflow: hidden; text-overflow: ellipsis; }
@@ -529,8 +532,15 @@ button.danger:hover:not(:disabled) { background: #FEE2E2; }
 .shark-shell .v2-check input { margin: 0; flex-shrink: 0; }
 .v2-metric-caption { display: block; }
 .v2-cash-breakdown { margin: 6px 0 10px; padding-inline-start: 22px; }
-.v2-submit-bar { position: sticky; bottom: calc(70px + env(safe-area-inset-bottom, 0px)); z-index: 2; }
+.v2-submit-bar { position: sticky; bottom: calc(var(--bottom-nav-height) + var(--bottom-nav-gap) + env(safe-area-inset-bottom, 0px)); z-index: 2; }
 .v2-ledger-filters { margin-top: 8px; }
 .v2-ledger-filters summary { cursor: pointer; color: var(--primary-hover); }
 .v2-detail-link { color: var(--primary-hover); background: transparent; padding: 3px 7px; }
 .v2-detail-link:hover:not(:disabled) { color: var(--primary-hover); background: var(--accent-soft); }
+
+.v2-validation { scroll-margin-bottom: 150px; }
+.shark-shell [aria-invalid="true"] { border-color: #b91c1c; }
+
+@media (max-height: 480px) {
+  .v2-submit-bar { position: static; }
+}

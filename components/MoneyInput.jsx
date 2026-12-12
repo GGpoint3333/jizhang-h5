@@ -29,6 +29,7 @@ export default function MoneyInput({
   placeholder,
   style,
   disabled = false,
+  invalid,
 }) {
   const [text, setText] = useState(() => (valueCent == null ? '' : money(valueCent)));
   const focusedRef = useRef(false);
@@ -69,6 +70,7 @@ export default function MoneyInput({
   return (
     <input
       aria-label={ariaLabel}
+      aria-invalid={invalid}
       placeholder={placeholder}
       inputMode="decimal"
       style={style}

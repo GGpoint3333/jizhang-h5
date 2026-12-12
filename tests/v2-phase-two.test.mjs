@@ -117,3 +117,42 @@ test('筛选、录入、疑似重复与整张已付采购单冲销沿用权限�
   assert.throws(() => ledgerDetail(db, admin, { projectId, businessNo: posted.businessNo }), /NOT_FOUND/);
   assertLedgerInvariants(db);
 });
+
+test('B90-08/09 单笔合并保留原话并通过保存与提审', (t) => {
+  const { db, admin, projects } = fixture(t);
+  const projectId = projects[0];
+  for (const [sourceText, item, costCent] of [
+    ['土工布2米×85米，850平方，单价1.35元', '土工布一批', 114750],
+    ['2个扫把一盒燕尾夹一盒曲别针，1批共46元', '清洁文具一批', 4600],
+  ]) {
+    const candidate = { ...emptyFields, projectId, businessDate, item, quantity: '1', unit: '批', costCent };
+    const result = createDraft(db, admin, { kind: 'purchase', sourceText, candidate: { ...candidate, mergeSourceLines: true } });
+    assert.equal(readDraft(db, admin, { draftId: result.draftId }).sourceText, sourceText);
+    const submitted = submitDraft(db, admin, { draftId: result.draftId, expectedRevision: result.revision, requestKey: randomUUID() });
+    assert.equal(submitted.status, 'pending');
+  }
+  assert.throws(() => createDraft(db, admin, {
+    kind: 'purchase', sourceText: '买电表1块65元，另买胶带2卷10元，另买螺栓3个每个2元',
+    candidate: { ...emptyFields, projectId, businessDate, item: '电表', quantity: '1', unit: '块', costCent: 6500 },
+  }), /MULTI_ITEM_REQUIRES_REVIEW/);
+});
+
+test('B90-05/10 已过账资金调整按类型、说明和往来方可查，管理权限保持不变', (t) => {
+  const { db, admin, projects, accountId, finance, manager } = fixture(t);
+  const projectId = projects[2];
+  for (const [kind, filter, reason, counterparty] of [
+    ['prepay', 'prepay', '合成租房押金', '合成出租方'],
+    ['standalone', 'standalone_payment', '合成招标保证金', '合成招标方'],
+  ]) {
+    const receipt = requestAndApprove(db, admin, { kind, projectId, accountId, reason, counterparty,
+      payDate: businessDate, amountCent: 1234, requestKey: randomUUID() });
+    for (const keyword of [reason, counterparty, receipt.businessNo]) {
+      const result = query(db, finance, projectId, 'items', { browse: true, kind: filter, keyword });
+      assert.deepEqual(result.cashRecords.map((row) => row.businessNo), [receipt.businessNo]);
+      assert.deepEqual(result.items, []);
+    }
+    assert.equal(ledgerDetail(db, admin, { projectId, businessNo: receipt.businessNo }).amountCent, -1234);
+    assert.deepEqual(query(db, manager, projectId, 'items', { browse: true, keyword: reason }).cashRecords, []);
+  }
+  assertLedgerInvariants(db);
+});

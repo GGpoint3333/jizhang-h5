@@ -30,6 +30,12 @@ export default function AdminPanel({ userId, projects, projectId, refreshProject
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const lock = useRef(false);
+  const revokeDialog = useRef(null);
+  const [revokeTarget, setRevokeTarget] = useState(null);
+
+  useEffect(() => {
+    if (revokeTarget && !revokeDialog.current.open) revokeDialog.current.showModal();
+  }, [revokeTarget]);
 
   useEffect(() => {
     let active = true;
@@ -154,13 +160,33 @@ export default function AdminPanel({ userId, projects, projectId, refreshProject
           <Field label="项目角色"><select name="role" defaultValue="site"><Options entries={projectRoles} /></select></Field>
           <button disabled={busy || !userOptions.length || !projects.length}>保存项目授权</button>
         </form>
-        {data.grants.map((grant) => (
-          <form className="row" key={grant.projectId + '/' + grant.userId}
-            onSubmit={(e) => submit(e, 'revoke', () => ({ userId: grant.userId, projectId: grant.projectId }))}>
-            <span>{projects.find((project) => project.id === grant.projectId)?.name} · {data.users.find((user) => user.id === grant.userId)?.displayName} · {projectRoles[grant.role]}</span>
-            <button disabled={busy}>收回授权</button>
-          </form>
-        ))}
+        {data.grants.map((grant) => {
+          const projectName = projects.find((project) => project.id === grant.projectId)?.name || `项目 #${grant.projectId}`;
+          const userName = data.users.find((user) => user.id === grant.userId)?.displayName || `用户 #${grant.userId}`;
+          const roleName = projectRoles[grant.role];
+          return (
+            <div className="row" data-testid="v2-grant" key={grant.projectId + '/' + grant.userId}>
+              <span>{projectName} · {userName} · {roleName}</span>
+              <button type="button" disabled={busy} onClick={() => setRevokeTarget({ ...grant, projectName, userName, roleName })}>
+                收回授权
+              </button>
+            </div>
+          );
+        })}
+        <dialog ref={revokeDialog} aria-labelledby="revoke-title" onClose={() => setRevokeTarget(null)}>
+          <h4 id="revoke-title">收回项目授权</h4>
+          {revokeTarget && <form onSubmit={(event) => {
+            const target = revokeTarget;
+            revokeDialog.current.close();
+            submit(event, 'revoke', () => ({ userId: target.userId, projectId: target.projectId }));
+          }}>
+            <p>确认收回 {revokeTarget.userName} 在 {revokeTarget.projectName} 的 {revokeTarget.roleName} 权限？</p>
+            <div className="row">
+              <button type="button" autoFocus onClick={() => revokeDialog.current.close()}>取消</button>
+              <button type="submit" className="danger" disabled={busy}>确认收回授权</button>
+            </div>
+          </form>}
+        </dialog>
       </section>
     </section>
   );
