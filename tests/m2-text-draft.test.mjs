@@ -648,3 +648,31 @@ test('P1-1 Browser E2E: 手机草稿四位单价、零成本确认、分类过�
     await page.close();
   }
 });
+
+test('P1-2 Browser E2E: 财务登记押金、老板审批、查账可见余额和归还对象', async () => {
+  const finance = await finCtx.newPage();
+  const owner = await ownerCtx.newPage();
+  try {
+    await finance.goto(`${baseUrl}/v2`);
+    await finance.getByRole('button', { name: '③ 待办' }).click();
+    await finance.getByLabel('登记类型').selectOption('counterparty_out');
+    await finance.getByLabel('调整单金额', { exact: true }).fill('45');
+    await finance.getByLabel('登记账户').selectOption(String(accountId));
+    await finance.getByLabel('往来方', { exact: true }).fill('P12合成押金方');
+    await finance.getByLabel('约定归还日期', { exact: true }).fill('2027-12-01');
+    await finance.getByLabel('约定归还对象', { exact: true }).fill('P12合成归还方');
+    await finance.getByRole('button', { name: '提交登记（待老板审批）' }).click();
+    await finance.getByText('往来方：P12合成押金方', { exact: true }).waitFor();
+
+    await owner.goto(`${baseUrl}/v2`);
+    await owner.getByRole('button', { name: '③ 待办' }).click();
+    const card = owner.getByTestId('v2-adjustments').locator('article').filter({ hasText: 'P12合成押金方' });
+    await card.getByRole('button', { name: '批准调整' }).click();
+    await owner.getByRole('button', { name: '⑤ 查账' }).click();
+    await owner.getByText(/往来余额 · 应收 45\.00 元/).click();
+    await owner.getByText(/P12合成押金方.*未结 45\.00 元.*2027-12-01.*P12合成归还方/).waitFor();
+  } finally {
+    await owner.close();
+    await finance.close();
+  }
+});
