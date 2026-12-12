@@ -612,7 +612,6 @@ test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图�
   const mgrPg = await mgrCtx.newPage();
   await mgrPg.goto(`${baseUrl}/v2`);
   await mgrPg.getByRole('button', { name: '⑤ 查账' }).click();
-  await mgrPg.getByRole('button', { name: '查询当前项目' }).click();
   await mgrPg.locator('[data-testid="v2-query"] article').first().waitFor();
   const mgrText = await mgrPg.locator('[data-testid="v2-query"]').innerText();
   assert.equal(mgrText.includes('行成本'), false, 'Manager Screen 5 must not render cost amount');
@@ -740,7 +739,6 @@ test('V4-NEW-2 + V4-NEW-7 + V4-NEW-8(2) Browser E2E: 屏3退款选源预付审�
   await card.waitFor({ state: 'detached' });
 
   await finAppPg.getByRole('button', { name: '⑤ 查账' }).click();
-  await finAppPg.getByRole('button', { name: '查询当前项目' }).click();
   await finAppPg.locator('[data-testid="v2-query"]').filter({ hasText: '整单结算参考 600.00 元' }).waitFor();
   await finAppPg.getByLabel('查账问题').fill('胶带结算价是多少');
   await finAppPg.getByRole('button', { name: '提问查账' }).click();

@@ -1,15 +1,15 @@
 const access = '当前账号无权执行此操作，请确认项目和账号权限。';
 const errors = {
   NEED_ACCOUNT: '已填写实付金额，请先选择付款账户后再提交审批。',
-  MULTI_ITEM_REQUIRES_REVIEW: '检测到原话包含多笔事项，请先点击「从文字提取候选」逐项确认后再生成草稿。',
+  MULTI_ITEM_REQUIRES_REVIEW: '检测到原话包含多笔事项，请先点击「从文字提取候选」逐项确认，或明确选择「按单笔/单批合并录入」。',
   NEED_TARGET: '请先选择关联的原单或源预付款单，并核对可用余额。',
   LINE_SUM: '单价 × 数量与行成本不一致，请核对明细金额。',
   PAYMENT_OVERAPPLY: '金额超出可用预付余额，请调小金额。',
   DENIED: access, ACCOUNT: access, PROJECT: access, OWN: access, SELF: access,
   UNAUTHORIZED: '登录已失效，请重新登录。',
-  BAD_INPUT: '填写不完整或格式有误，请核对后重试。',
+  BAD_INPUT: '填写不完整或格式有误，请核对必填项、日期和金额格式。',
   BAD_ACTION: '当前操作不可用，请刷新页面。',
-  NOT_FOUND: '未找到该记录，可能已变更或不在当前项目。',
+  NOT_FOUND: '未找到记录，请确认项目和业务号，或刷新后重试。',
   VERSION: '草稿已被修改，请重新加载并核对最新版本。',
   ALREADY_DECIDED: '这笔单据已处理或已有待办，请刷新查看。',
   ALREADY_REVERSED: '这笔单据已冲销，请刷新查看。',

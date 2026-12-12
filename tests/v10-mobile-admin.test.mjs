@@ -117,7 +117,7 @@ test('V10: 空库纯前端建项目、授权、过账与移动端脱敏', { time
     await admin.getByLabel('授权用户').selectOption({ label: `V10-${role}（${account}）` });
     await admin.getByLabel('项目角色').selectOption(role);
     await click(admin, '保存项目授权');
-    await admin.locator('form.row').filter({ hasText: 'V10-' + role }).waitFor();
+    await admin.getByTestId('v2-grant').filter({ hasText: 'V10-' + role }).waitFor();
   }
   await admin.getByLabel('重置密码用户').selectOption({ label: 'V10-site（v10-local-site）' });
   await admin.getByLabel('新密码').fill(changedPassword);
@@ -183,8 +183,14 @@ test('V10: 空库纯前端建项目、授权、过账与移动端脱敏', { time
   await admin.getByTestId('screen-4').waitFor();
   await layout(admin);
   await click(admin, '⑥ 管理');
-  const grant = admin.locator('form.row').filter({ hasText: 'V10-manager' });
+  const grant = admin.getByTestId('v2-grant').filter({ hasText: /V10-manager.*管理/ });
   await grant.getByRole('button', { name: '收回授权' }).click();
+  const confirmation = admin.getByRole('dialog', { name: '收回项目授权' });
+  await confirmation.getByText(/确认收回.*V10-manager.*管理/).waitFor();
+  await confirmation.getByRole('button', { name: '取消' }).click();
+  assert.equal(await grant.count(), 1);
+  await grant.getByRole('button', { name: '收回授权' }).click();
+  await confirmation.getByRole('button', { name: '确认收回授权' }).click();
   await grant.waitFor({ state: 'detached' });
   await manager.reload();
   await manager.getByTestId('v2-no-projects').waitFor();
@@ -215,7 +221,7 @@ test('V10: 空库纯前端建项目、授权、过账与移动端脱敏', { time
     await route.fulfill({ response });
   });
   try {
-    await click(admin, '查询当前项目');
+    await click(admin, '同步');
     await Promise.race([oldCaptured, new Promise((_, reject) => {
       const timer = setTimeout(() => reject(new Error('旧项目查账请求未捕获')), 7000);
       timer.unref();
@@ -255,6 +261,8 @@ test('V10: 空库纯前端建项目、授权、过账与移动端脱敏', { time
   const detail = admin.getByTestId('v2-ledger-detail');
   await detail.getByText('供应商/往来方：合成甲方').waitFor();
   await layout(admin);
+  await detail.getByRole('button', { name: '红字冲销作废' }).click();
+  await detail.getByText('请填写红字冲销原因').waitFor();
   await detail.getByLabel('冲销原因（至少两字）').fill('合成页面验收');
   await detail.getByRole('button', { name: '红字冲销作废' }).click();
   await admin.getByText('红字冲销完成，原单和审计记录已保留。', { exact: true }).waitFor();
@@ -317,6 +325,33 @@ test('V10: 空库纯前端建项目、授权、过账与移动端脱敏', { time
   assert.ok(expectedErrors.includes('400 ' + origin + '/api/v2'));
   assert.ok(expectedErrors.every((entry) => entry === '400 ' + origin + '/api/v2'
     || /Failed to load resource:.*\b400\b/.test(entry)), JSON.stringify(expectedErrors));
+
+  for (const [source, item, cost, remove] of [
+    ['土工布2米×85米，850平方，单价1.35元', '土工布一批', '1147.50', true],
+    ['2个扫把一盒燕尾夹一盒曲别针，1批共46元', '清洁文具一批', '46.00', false],
+  ]) {
+    await site.goto(origin + '/v2?screen=2');
+    await site.getByLabel('原话证据').waitFor();
+    assert.equal(await site.locator('.v2-validation').count(), 0);
+    await site.getByLabel('原话证据').fill(source);
+    await click(site, '从文字提取候选');
+    await site.getByTestId('v2-items').waitFor();
+    if (remove) await click(site, '删除第 2 项');
+    else await click(site, '按单笔/单批合并录入');
+    await site.getByLabel('品名', { exact: true }).fill(item);
+    await site.getByLabel('数量', { exact: true }).fill('1');
+    await site.getByLabel('单位', { exact: true }).fill('批');
+    await site.getByLabel('进货单价', { exact: true }).fill('');
+    await site.getByLabel('成本', { exact: true }).fill(cost);
+    await click(site, '生成草稿');
+    await site.getByTestId('v2-draft-status').waitFor();
+    assert.equal(await site.getByLabel('原话证据').inputValue(), source);
+  }
+  await site.setViewportSize({ width: 901, height: 377 });
+  assert.equal(await site.locator('.v2-submit-bar').evaluate((bar) => getComputedStyle(bar).position), 'static');
+  await site.locator('main').evaluate((main) => { window.scrollTo(0, document.documentElement.scrollHeight); });
+  assert.ok(await site.locator('.v2-submit-bar').evaluate((bar) => bar.getBoundingClientRect().bottom
+    <= document.querySelector('.bottomnav').getBoundingClientRect().top));
 
   const db = new DatabaseSync(dbFile, { readOnly: true });
   try {

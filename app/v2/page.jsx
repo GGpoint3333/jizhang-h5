@@ -133,6 +133,7 @@ export default function V2Page() {
   const submitLock = useRef(false);
   const decisionLocks = useRef(new Set());
   const [busy, setBusy] = useState(false);
+  const [showValidation, setShowValidation] = useState(false);
   const [question, setQuestion] = useState(null);
   const recorderRef = useRef(null);
   const streamRef = useRef(null);
@@ -199,6 +200,7 @@ export default function V2Page() {
     setInvalidMap({});
     setSyncKey((k) => k + 1);
     setQuestion(null);
+    setShowValidation(false);
     setDraft(null);
     setFacts([]);
     setCashRecords([]);
@@ -669,12 +671,14 @@ export default function V2Page() {
   };
 
   const set = (k, v) => {
+    setShowValidation(true);
     clearUnassigned();
     setCandidate((c) => ({ ...c, [k]: v }));
   };
 
   const withLines = (c, items) => ({
     ...c,
+    mergeSourceLines: undefined,
     items,
     item: items[0].item,
     spec: items[0].spec ?? null,
@@ -686,11 +690,13 @@ export default function V2Page() {
   });
 
   const changeLine = (index, key, value) => {
+    setShowValidation(true);
     clearUnassigned();
     setCandidate((c) => withLines(c, c.items.map((line, i) => (i === index ? { ...line, [key]: value } : line))));
   };
 
   const addLine = () => {
+    setShowValidation(true);
     clearUnassigned();
     setInvalidMap({});
     setSyncKey((k) => k + 1);
@@ -720,24 +726,42 @@ export default function V2Page() {
     );
   };
 
-  const removeLine = (index) => {
-    const line = candidate.items[index];
-    const reason = sourceText ? window.prompt(`删除「${line.item}」的原因（将随草稿保存）`) : null;
-    if (sourceText && (!reason || reason.trim().length < 2)) return;
+  const collapseLines = (index) => {
+    setShowValidation(true);
     setInvalidMap({});
     setSyncKey((k) => k + 1);
     setCandidate((c) => {
-      const items = c.items.filter((_, i) => i !== index);
+      const items = c.items?.filter((_, i) => i !== index);
+      if (!items?.length) return { ...c, mergeSourceLines: true };
       const next = withLines(c, items);
-      return {
-        ...next,
-        items: items.length > 1 ? items : undefined,
-        omittedItems: sourceText ? [...(c.omittedItems || []), { item: line.item, reason: reason.trim() }] : c.omittedItems,
-      };
+      if (items.length === 1) return { ...next, items: undefined, mergeSourceLines: true };
+      const omitted = c.items[index]?.item?.trim();
+      return { ...next, omittedItems: omitted?.length >= 2
+        ? [...(c.omittedItems || []), { item: omitted, reason: '录入人确认删除此明细' }]
+        : c.omittedItems };
     });
+    if (!candidate.items || index == null || candidate.items.length === 2) {
+      setQuestion((current) => current?.field === 'items' ? null : current);
+      setError('');
+      setReviewRequired(false);
+    }
+  };
+
+  const mergeLines = () => {
+    if (!candidate.items) return collapseLines(null);
+    const next = withLines(candidate, [candidate.items[0]]);
+    setCandidate({ ...next, items: undefined, omittedItems: undefined, mergeSourceLines: true, buyUnitCent: null,
+      costCent: candidate.costCent });
+    setQuestion((current) => current?.field === 'items' ? null : current);
+    setInvalidMap({});
+    setSyncKey((k) => k + 1);
+    setShowValidation(true);
+    setReviewRequired(false);
+    setError('');
   };
 
   const create = async () => {
+    setShowValidation(true);
     if (candidate.projectId !== projectId || question?.field === 'items' || question?.field === 'projectId' || lineError || !candidate.costCent) return;
     const reqKey = `create-${user?.id || 0}-${projectId}-${crypto.randomUUID().slice(0, 12)}`;
     const payload = { kind, candidate, sourceText: sourceText || null, requestKey: reqKey };
@@ -905,6 +929,7 @@ export default function V2Page() {
 
   const extract = async ({ keepDraft = false } = {}) => {
     if (!sourceText.trim() || !projectId || readOnlyDraft) return;
+    setShowValidation(true);
     if (dirty && !window.confirm('本页有未保存的手工修改。重新提取会替换本页候选，已保存的草稿仍可从“打开我的草稿”找回。继续吗？')) return;
     const seq = ++extractSeq.current;
     const pid = projectId;
@@ -982,7 +1007,9 @@ export default function V2Page() {
   };
 
   const submit = async () => {
-    if (!draft || readOnlyDraft || lineError || submitLock.current) return;
+    if (!draft || readOnlyDraft || submitLock.current) return;
+    setShowValidation(true);
+    if (lineError) return;
     if (needsAccount) {
       setError('请选择付款账户');
       accountRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1394,7 +1421,7 @@ export default function V2Page() {
               placeholder="可填原话或转写文本，保留供本人核对"
               value={sourceText}
               readOnly={!!draft && !['editing', 'returned'].includes(draft.status)}
-              onChange={(e) => setSourceText(e.target.value)}
+              onChange={(e) => { setSourceText(e.target.value); setShowValidation(true); setCandidate((c) => ({ ...c, mergeSourceLines: undefined })); }}
               style={{ ...control, minHeight: 56 }}
             />
             {draft && draft.status === 'returned' && draft.returnReason && (
@@ -1427,6 +1454,7 @@ export default function V2Page() {
                     setCandidate(blank(projectId));
                     setSourceText('');
                     setQuestion(null);
+                    setShowValidation(false);
                     setInvalidMap({});
                     setSyncKey((k) => k + 1);
                   }}
@@ -1436,6 +1464,10 @@ export default function V2Page() {
               )}
             </div>
             {!asrAvailable && <p role="status" style={{ fontSize: 12, margin: '2px 0 4px', color: '#475569' }}>本机转写未配置，可直接打字或手填。</p>}
+            {sourceText.trim() && !candidate.mergeSourceLines && (!draft || ['editing', 'returned'].includes(draft.status)) && (
+              <button type="button" className="ghost" disabled={busy} onClick={mergeLines}>按单笔/单批合并录入</button>
+            )}
+            {candidate.mergeSourceLines && <p role="status">已选单笔录入，请核对品名、数量和总成本。</p>}
             {question && question.field !== 'quantity' && <p role="status" data-testid="v2-question" className="shark-banner-clarify">请核对：{question.text}</p>}
             <fieldset disabled={readOnlyDraft} style={{ minWidth: 0, padding: 0, margin: 0, border: 0 }}>
             {candidate.items ? (
@@ -1445,12 +1477,12 @@ export default function V2Page() {
                   <div key={i} data-testid="v2-item-line" className="shark-line-row shark-editor-line">
                     <span className="shark-cat-icon" aria-hidden="true">{line.item?.[0] || i + 1}</span>
                     <div className="shark-line-fields shark-line-body">
-                      <input aria-label={`第 ${i + 1} 项品名`} aria-invalid={!!fieldErrors[`第 ${i + 1} 项品名`]} placeholder="品名" value={line.item} onChange={(e) => changeLine(i, 'item', e.target.value)} />
+                      <input aria-label={`第 ${i + 1} 项品名`} aria-invalid={showValidation && !readOnlyDraft && !!fieldErrors[`第 ${i + 1} 项品名`]} placeholder="品名" value={line.item} onChange={(e) => changeLine(i, 'item', e.target.value)} />
                       <input aria-label={`第 ${i + 1} 项规格`} placeholder="规格" value={line.spec || ''} onChange={(e) => changeLine(i, 'spec', e.target.value || null)} />
-                      <input aria-label={`第 ${i + 1} 项数量`} aria-invalid={!!fieldErrors[`第 ${i + 1} 项数量`]} placeholder="数量" value={line.quantity} onChange={(e) => changeLine(i, 'quantity', e.target.value)} />
-                      <input aria-label={`第 ${i + 1} 项单位`} aria-invalid={!!fieldErrors[`第 ${i + 1} 项单位`]} placeholder="单位" value={line.unit} onChange={(e) => changeLine(i, 'unit', e.target.value)} />
+                      <input aria-label={`第 ${i + 1} 项数量`} aria-invalid={showValidation && !readOnlyDraft && !!fieldErrors[`第 ${i + 1} 项数量`]} placeholder="数量" value={line.quantity} onChange={(e) => changeLine(i, 'quantity', e.target.value)} />
+                      <input aria-label={`第 ${i + 1} 项单位`} aria-invalid={showValidation && !readOnlyDraft && !!fieldErrors[`第 ${i + 1} 项单位`]} placeholder="单位" value={line.unit} onChange={(e) => changeLine(i, 'unit', e.target.value)} />
                       <MoneyInput
-                        ariaLabel={`第 ${i + 1} 项成本`} invalid={!!fieldErrors[`第 ${i + 1} 项成本`]}
+                        ariaLabel={`第 ${i + 1} 项成本`} invalid={showValidation && !readOnlyDraft && !!fieldErrors[`第 ${i + 1} 项成本`]}
                         placeholder="成本"
                         valueCent={line.costCent}
                         nullable={false}
@@ -1460,7 +1492,7 @@ export default function V2Page() {
                         onValidityChange={(inv) => setFieldInvalid(`line:${i}:cost`, inv)}
                       />
                       <MoneyInput
-                        ariaLabel={`第 ${i + 1} 项进货单价`} invalid={!!fieldErrors[`第 ${i + 1} 项进货单价`]}
+                        ariaLabel={`第 ${i + 1} 项进货单价`} invalid={showValidation && !readOnlyDraft && !!fieldErrors[`第 ${i + 1} 项进货单价`]}
                         placeholder="单价"
                         valueCent={line.buyUnitCent}
                         nullable={true}
@@ -1470,7 +1502,7 @@ export default function V2Page() {
                         onValidityChange={(inv) => setFieldInvalid(`line:${i}:unit`, inv)}
                       />
                       <MoneyInput
-                        ariaLabel={`第 ${i + 1} 项结算参考`} invalid={!!fieldErrors[`第 ${i + 1} 项结算参考总额`]}
+                        ariaLabel={`第 ${i + 1} 项结算参考`} invalid={showValidation && !readOnlyDraft && !!fieldErrors[`第 ${i + 1} 项结算参考总额`]}
                         placeholder="结算参考"
                         valueCent={line.settlementReferenceCent}
                         nullable={true}
@@ -1479,7 +1511,7 @@ export default function V2Page() {
                         onValidityChange={(inv) => setFieldInvalid(`line:${i}:settle`, inv)}
                       />
                       <input aria-label={`第 ${i + 1} 项签收人`} placeholder="签收人" value={line.recipient || ''} onChange={(e) => changeLine(i, 'recipient', e.target.value || null)} />
-                      {candidate.items.length > 1 && <button className="danger shark-line-remove" type="button" onClick={() => removeLine(i)}>删除第 {i + 1} 项</button>}
+                      {candidate.items.length > 1 && <button className="danger shark-line-remove" type="button" onClick={() => collapseLines(i)}>删除第 {i + 1} 项</button>}
                     </div>
                   </div>
                 ))}
@@ -1487,19 +1519,19 @@ export default function V2Page() {
             ) : (
               <>
                 <div className="shark-grid">
-                  <input aria-label="品名" aria-invalid={!!fieldErrors['品名']} placeholder="品名" style={control} value={candidate.item ?? ''} onChange={(e) => set('item', e.target.value)} />
+                  <input aria-label="品名" aria-invalid={showValidation && !readOnlyDraft && !!fieldErrors['品名']} placeholder="品名" style={control} value={candidate.item ?? ''} onChange={(e) => set('item', e.target.value)} />
                   <input aria-label="规格" placeholder="规格（可留空）" style={control} value={candidate.spec || ''} onChange={(e) => set('spec', e.target.value || null)} />
                 </div>
                 <div className="shark-grid shark-grid-3">
-                  <input aria-label="数量" aria-invalid={!!fieldErrors['数量']} placeholder="数量" style={control} value={candidate.quantity ?? ''} onChange={(e) => set('quantity', e.target.value)} />
-                  <input aria-label="单位" aria-invalid={!!fieldErrors['单位']} placeholder="单位" style={control} value={candidate.unit ?? ''} onChange={(e) => set('unit', e.target.value)} />
+                  <input aria-label="数量" aria-invalid={showValidation && !readOnlyDraft && !!fieldErrors['数量']} placeholder="数量" style={control} value={candidate.quantity ?? ''} onChange={(e) => set('quantity', e.target.value)} />
+                  <input aria-label="单位" aria-invalid={showValidation && !readOnlyDraft && !!fieldErrors['单位']} placeholder="单位" style={control} value={candidate.unit ?? ''} onChange={(e) => set('unit', e.target.value)} />
                   <input aria-label="签收人" placeholder="签收人" style={control} value={candidate.recipient || ''} onChange={(e) => set('recipient', e.target.value || null)} />
                 </div>
                 <div className="shark-grid">
                   <label style={{ fontSize: 12 }}>
                     成本（元）
                     <MoneyInput
-                      ariaLabel="成本" invalid={!!fieldErrors['成本']}
+                      ariaLabel="成本" invalid={showValidation && !readOnlyDraft && !!fieldErrors['成本']}
                       style={control}
                       valueCent={candidate.costCent}
                       nullable={false}
@@ -1512,7 +1544,7 @@ export default function V2Page() {
                   <label style={{ fontSize: 12 }}>
                     进货单价（可留空）
                     <MoneyInput
-                      ariaLabel="进货单价" invalid={!!fieldErrors['进货单价']}
+                      ariaLabel="进货单价" invalid={showValidation && !readOnlyDraft && !!fieldErrors['进货单价']}
                       style={control}
                       valueCent={candidate.buyUnitCent}
                       nullable={true}
@@ -1527,7 +1559,7 @@ export default function V2Page() {
                   <label style={{ fontSize: 12 }}>
                     结算参考总额（元，未知留空）
                     <MoneyInput
-                      ariaLabel="结算参考" invalid={!!fieldErrors['结算参考总额']}
+                      ariaLabel="结算参考" invalid={showValidation && !readOnlyDraft && !!fieldErrors['结算参考总额']}
                       style={control}
                       valueCent={candidate.settlementReferenceCent}
                       nullable={true}
@@ -1539,7 +1571,7 @@ export default function V2Page() {
                   <label style={{ fontSize: 12 }}>
                     本次实付（未知留空）
                     <MoneyInput
-                      ariaLabel="本次实付" invalid={!!fieldErrors['本次实付']}
+                      ariaLabel="本次实付" invalid={showValidation && !readOnlyDraft && !!fieldErrors['本次实付']}
                       style={control}
                       valueCent={candidate.paidCent}
                       nullable={true}
@@ -1559,7 +1591,7 @@ export default function V2Page() {
                   <label style={{ fontSize: 12, flex: 1 }}>
                     整单结算参考总额（元，可选）
                     <MoneyInput
-                      ariaLabel="整单结算参考" invalid={!!fieldErrors['整单结算参考总额']}
+                      ariaLabel="整单结算参考" invalid={showValidation && !readOnlyDraft && !!fieldErrors['整单结算参考总额']}
                       style={{ ...control, marginBottom: 0 }}
                       valueCent={candidate.settlementReferenceCent}
                       nullable={true}
@@ -1571,7 +1603,7 @@ export default function V2Page() {
                   <label style={{ fontSize: 12, flex: 1 }}>
                     本次实付
                     <MoneyInput
-                      ariaLabel="本次实付" invalid={!!fieldErrors['本次实付']}
+                      ariaLabel="本次实付" invalid={showValidation && !readOnlyDraft && !!fieldErrors['本次实付']}
                       style={{ ...control, marginBottom: 0 }}
                       valueCent={candidate.paidCent}
                       nullable={true}
@@ -1750,8 +1782,8 @@ export default function V2Page() {
             )}
 
             </fieldset>
-            {!readOnlyDraft && Object.keys(fieldErrors).length > 0 && (
-              <ul className="shark-banner-error" role="alert">{Object.entries(fieldErrors).map(([field, reason]) => (
+            {showValidation && !readOnlyDraft && lineError && (
+              <ul className="shark-banner-error v2-validation" role="alert">{Object.entries(fieldErrors).map(([field, reason]) => (
                 <li key={field}>{field}：{reason}</li>
               ))}</ul>
             )}
@@ -1776,7 +1808,7 @@ export default function V2Page() {
                 {!draft ? (
                   <button
                     type="button"
-                    disabled={busy || !!lineError || !candidate.costCent || !projectId || candidate.projectId !== projectId || question?.field === 'items' || question?.field === 'projectId'}
+                    disabled={busy || !projectId || candidate.projectId !== projectId}
                     onClick={create}
                   >
                     生成草稿
@@ -1820,7 +1852,7 @@ export default function V2Page() {
             <button type="button" onClick={() => loadWork(projectId, role)} disabled={busy || !projectId}>刷新待办</button>
             {lostReceiptReqKey && (
               <div data-testid="v2-lost-receipt" className="shark-notice">
-                <p style={{ margin: '0 0 4px' }}>操作响应可能已丢失（requestKey：{lostReceiptReqKey}）</p>
+                <p style={{ margin: '0 0 4px' }}>操作响应可能已丢失（回执编号：{lostReceiptReqKey}）</p>
                 <button type="button" onClick={() => lookupReceiptByKey(lostReceiptReqKey)}>按原请求标识查回</button>
               </div>
             )}
@@ -1997,7 +2029,7 @@ export default function V2Page() {
           <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
             <input
               aria-label="按请求标识查回回执"
-              placeholder="输入 requestKey 查回（如回执丢失）"
+              placeholder="输入回执编号查回"
               style={{ ...control, marginBottom: 0, flex: 1 }}
               value={receiptLookupKey}
               onChange={(e) => setReceiptLookupKey(e.target.value)}
@@ -2038,12 +2070,11 @@ export default function V2Page() {
             <div className="shark-search">
               <input aria-label="查账问题" value={queryInput} onChange={(e) => setQueryInput(e.target.value)} placeholder="如：电表成本？那进货价呢？" />
               <button type="button" onClick={ask} disabled={busy || !queryInput.trim() || !projectId}>提问查账</button>
-              <button type="button" onClick={() => { refresh(); if (metric !== 'items') selectMetric(metric); }} disabled={busy || !projectId}>查询当前项目</button>
             </div>
             {queryAnswers.map(({ id, text, result }) => (
               <article key={id} data-testid="v2-query-answer" style={{ overflowWrap: 'anywhere', borderTop: '1px solid #e2e8f0', paddingTop: 6, marginTop: 6 }}>
                 <p style={{ margin: '2px 0' }}>问：{text} {result.periodLabel ? `（统计期间：${result.periodLabel}）` : ''}</p>
-                {['needItem', 'needMetric', 'projectSelectionRequired'].includes(result.status) ? (
+                {['needItem', 'needMetric', 'needDateClarification', 'projectSelectionRequired'].includes(result.status) ? (
                   <p>{result.question}</p>
                 ) : result.status === 'missing' ? (
                   <p>未查到 {result.item || ''}</p>
@@ -2125,6 +2156,7 @@ export default function V2Page() {
       {show('3') && ['finance', 'owner'].includes(role) && (
         <section data-testid="v2-invoices" className="shark-card">
           <h2>开票台账</h2>
+          {!invoices.length && <p role="status">暂无开票记录。{role !== 'finance' && '如需录入，请联系财务。'}</p>}
           <button type="button" onClick={() => refresh()}>刷新开票记录</button>
           {invoices.map((i) => <p key={i.id}>{i.internal_no} · {i.invoice_date} · 票面 {yuan(i.billed_cent)} 元 · 记录已付 {yuan(i.paid_cent)} 元（不自动生成现金）</p>)}
           {role === 'finance' && (
@@ -2148,11 +2180,12 @@ export default function V2Page() {
       )}
 
       {(() => {
-        if (!show('5') || !(projectId > 0) || (!factsLoading && !attachmentTargets.length)) return null;
+        if (!show('5') || !(projectId > 0)) return null;
         return (
           <section data-testid="v2-attachments" className="shark-card">
             <h2>业务附件</h2>
             {factsLoading && <p role="status">正在加载可关联的已过账单据…</p>}
+            {factsLoaded && !attachmentTargets.length && <p role="status">暂无可关联的已过账单据。</p>}
             <select
               aria-label="附件关联业务号"
               style={control}
