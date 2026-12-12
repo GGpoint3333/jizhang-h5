@@ -5,6 +5,7 @@ import { adjustmentLabels, counterpartyLotLabels } from '../../lib/v2-labels.mjs
 import { purchaseQuantity } from '../../lib/v2-quantity.mjs';
 import { api, TopBar, useSession } from '../../components/shared';
 import MoneyInput from '../../components/MoneyInput';
+import ExcelImportPanel from './_components/ExcelImportPanel';
 import AdminPanel from './_components/AdminPanel';
 import { LedgerDetail, LedgerFilters } from './_components/LedgerControls';
 import { errorMessage } from './_components/errorMessages';
@@ -2265,6 +2266,8 @@ export default function V2Page() {
                 {lot.dueDate && ` · 约定归还 ${lot.dueDate}`}{lot.repayTo && ` · 归还对象 ${lot.repayTo}`}
               </p>)}
             </details>}
+            {canApprove && <ExcelImportPanel key={projectId} projectId={projectId}
+              categories={project?.categories ?? []} onCommitted={refresh} />}
             <LedgerFilters key={projectId} canSort={canApprove} categories={project?.categories ?? []} onApply={applyLedgerFilters} />
             {ledgerNotice && <p className="shark-notice" role="status">{ledgerNotice}</p>}
             {ledgerDetail && <LedgerDetail detail={ledgerDetail} busy={busy} maskAmounts={role === 'manager'}

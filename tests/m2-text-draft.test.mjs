@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
 import fc from 'fast-check';
+import ExcelJS from 'exceljs';
 import { chromium } from 'playwright';
 import bin from '@sparticuz/chromium';
 import { decodeCnNumeralStrict, normalizeCnNumeral, normalizeMaterialText } from '../lib/v2-numeral.mjs';
@@ -674,5 +675,37 @@ test('P1-2 Browser E2E: 财务登记押金、老板审批、查账可见余额�
   } finally {
     await owner.close();
     await finance.close();
+  }
+});
+
+test('P1-3 Browser E2E: 财务上传工作簿、修正本行、并确认批次入账', async () => {
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet('合成表');
+  sheet.addRow(['日期','记账大类','品名','单位','数量','进货单价','成本']);
+  sheet.addRow(['2026-01-01','小料','P13合成垫片','个',3,'0.433','1.31']);
+  const p = await finCtx.newPage();
+  try {
+    await p.goto(`${baseUrl}/v2`);
+    await p.getByRole('button', { name: '⑤ 查账' }).click();
+    await p.getByText('Excel 历史成本导入', { exact: true }).click();
+    const panel = p.getByTestId('v2-excel-import');
+    await panel.getByLabel('历史成本工作簿').setInputFiles({
+      name: '合成导入.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      buffer: Buffer.from(await workbook.xlsx.writeBuffer()),
+    });
+    await panel.getByRole('button', { name: '预检文件' }).click();
+    await panel.getByText(/IMP-04/).waitFor();
+    assert.equal(await panel.getByRole('button', { name: '整批入账' }).isDisabled(), true);
+    await panel.getByRole('button', { name: '修正第 2 行' }).click();
+    await panel.getByLabel('成本', { exact: true }).fill('1.30');
+    await panel.getByRole('button', { name: '保存本行' }).click();
+    await panel.getByText(/P13合成垫片 · 可入账/).waitFor();
+    p.once('dialog', (dialog) => dialog.accept());
+    await panel.getByRole('button', { name: '整批入账' }).click();
+    await panel.getByText('已入账 1 行。', { exact: true }).waitFor();
+    const actual = await v2(finCtx, 'query', { projectId, metric: 'cost', item: 'P13合成垫片' });
+    assert.equal(actual.body.totalCent, 130);
+  } finally {
+    await p.close();
   }
 });
