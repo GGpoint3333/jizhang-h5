@@ -3,6 +3,8 @@ const errors = {
   NEED_ACCOUNT: '已填写实付金额，请先选择付款账户后再提交审批。',
   MULTI_ITEM_REQUIRES_REVIEW: '检测到原话包含多笔事项，请先点击「从文字提取候选」逐项确认，或明确选择「按单笔/单批合并录入」。',
   NEED_TARGET: '请先选择关联的原单或源预付款单，并核对可用余额。',
+  ZERO_MEMO_CONFIRMATION: '请显式确认金额为零的结算或备忘行。',
+  CATEGORY: '请选择当前项目的成本大类。',
   LINE_SUM: '单价 × 数量与行成本不一致，请核对明细金额。',
   PAYMENT_OVERAPPLY: '金额超出可用预付余额，请调小金额。',
   DENIED: access, ACCOUNT: access, PROJECT: access, OWN: access, SELF: access,

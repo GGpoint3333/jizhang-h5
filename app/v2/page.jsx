@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { lineCost, money, units } from '../../lib/money.mjs';
+import { lineCost, lineCostMilli, money, money4, units } from '../../lib/money.mjs';
 import { adjustmentLabels } from '../../lib/v2-labels.mjs';
 import { purchaseQuantity } from '../../lib/v2-quantity.mjs';
 import { api, TopBar, useSession } from '../../components/shared';
@@ -61,6 +61,12 @@ const blank = (projectId = 0) => ({
 
 const yuan = (cent) => (cent == null ? '' : money(cent));
 
+const draftContent = (candidate) => JSON.stringify(candidate, (_key, value) =>
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]))
+    : value);
+
+
 function sumLineCosts(items) {
   if (!items || !items.length) return null;
   let total = 0;
@@ -72,12 +78,37 @@ function sumLineCosts(items) {
 }
 
 function lineSumMismatch(line) {
-  if (line.buyUnitCent === null || line.costCent === null) return false;
-  try {
-    return lineCost(units(line.quantity), line.buyUnitCent) !== line.costCent;
-  } catch {
-    return true;
-  }
+  if (line.costCent == null) return false;
+  const qty = units(line.quantity);
+  if (line.buyUnitMilli != null) return lineCostMilli(qty, line.buyUnitMilli) !== line.costCent;
+  return line.buyUnitCent != null && lineCost(qty, line.buyUnitCent) !== line.costCent;
+}
+
+function LineDetails({ line, categories, update, prefix = '', syncKey, onInvalid }) {
+  return (
+    <>
+      <label className="field"><span>{prefix}记账大类</span>
+        <select aria-label={prefix + '记账大类'} value={line.categoryName ?? ''} onChange={(e) => update('categoryName', e.target.value || null)}>
+          <option value="">按业务类型默认归类</option>
+          {categories.map((name) => <option key={name} value={name}>{name}</option>)}
+        </select>
+      </label>
+      <label className="field"><span>{prefix}结算单价（可留空）</span>
+        <MoneyInput ariaLabel={prefix + '结算单价'} unitPrice valueCent={line.settleUnitMilli ?? null}
+          syncKey={syncKey} onCommitCent={(value) => update('settleUnitMilli', value)}
+          onValidityChange={onInvalid} />
+      </label>
+      <label className="field"><span>{prefix}作业部位</span>
+        <input maxLength={100} value={line.workPart ?? ''} onChange={(e) => update('workPart', e.target.value || null)} />
+      </label>
+      <label className="field"><span>{prefix}班次/备注</span>
+        <input maxLength={200} value={line.shiftNote ?? ''} onChange={(e) => update('shiftNote', e.target.value || null)} />
+      </label>
+      {(line.costCent === 0 || line.settlementReferenceCent === 0 || line.settleUnitMilli != null || line.isZeroMemo) &&
+        <label><input type="checkbox" checked={line.isZeroMemo === true}
+          onChange={(e) => update('isZeroMemo', e.target.checked)} /> {prefix}确认本行为零成本结算/备忘行</label>}
+    </>
+  );
 }
 
 export default function V2Page() {
@@ -270,7 +301,7 @@ export default function V2Page() {
     } catch {}
   }, [lostReceiptReqKey]);
 
-  const dirty = !!draft && (JSON.stringify(candidate) !== JSON.stringify(draft.candidate) || sourceText !== (draft.sourceText || ''));
+  const dirty = !!draft && (draftContent(candidate) !== draftContent(draft.candidate) || sourceText !== (draft.sourceText || ''));
   const readOnlyDraft = !draftIsEditable(draft);
   const fieldErrors = {};
   for (const [index, line] of (candidate.items || [candidate]).entries()) {
@@ -278,16 +309,31 @@ export default function V2Page() {
     if ((line.item?.trim().length ?? 0) < 2) fieldErrors[prefix + '品名'] = '品名至少填写两个字';
     if (!purchaseQuantity.safeParse(line.quantity).success) fieldErrors[prefix + '数量'] = '请填写大于零且最多两位小数的数量';
     if (!line.unit?.trim()) fieldErrors[prefix + '单位'] = '请填写数量单位';
-    if (!(line.costCent > 0)) fieldErrors[prefix + '成本'] = '请填写大于零的成本';
-    else if (lineSumMismatch(line)) fieldErrors[prefix + '成本'] = '成本与数量乘进货单价不符';
+    if (line.costCent == null) fieldErrors[prefix + '成本'] = '请填写成本';
+    if (!fieldErrors[prefix + '数量']) {
+      try {
+        if (lineSumMismatch(line)) fieldErrors[prefix + '成本'] = '成本与数量乘进货单价不符';
+        const settle = line.settleUnitMilli == null ? null : lineCostMilli(units(line.quantity), line.settleUnitMilli);
+        if (settle != null && line.settlementReferenceCent != null && settle !== line.settlementReferenceCent) {
+          fieldErrors[prefix + '结算参考总额'] = '结算参考总额与数量乘结算单价不符';
+        }
+        const hasZero = line.costCent === 0 || line.settlementReferenceCent === 0 || settle === 0;
+        if (hasZero !== (line.isZeroMemo === true)) {
+          fieldErrors[prefix + '零成本确认'] = hasZero ? '请确认零成本结算/备忘行' : '请取消零成本确认';
+        }
+      } catch {
+        fieldErrors[prefix + '成本'] = '计价超过可处理范围';
+      }
+    }
   }
-  const amountFields = { cost: '成本', unit: '进货单价', settle: candidate.items ? '整单结算参考总额' : '结算参考总额',
+  if (candidate.costCent === 0 && candidate.paidCent > 0) fieldErrors['本次实付'] = '零成本单据不能登记本次实付';
+  const amountFields = { settleUnit: '结算单价', cost: '成本', unit: '进货单价', settle: candidate.items ? '整单结算参考总额' : '结算参考总额',
     paid: '本次实付', oldDebt: '另还旧欠金额', prepay: '预付抵扣金额' };
   for (const [key, invalid] of Object.entries(invalidMap)) {
     if (!invalid || ['invoiceBilled', 'adjAmount'].includes(key)) continue;
     const [, index, part] = key.split(':');
     const label = index == null ? amountFields[key] : `第 ${Number(index) + 1} 项${part === 'settle' ? '结算参考总额' : amountFields[part]}`;
-    if (label) fieldErrors[label] = '请填写有效金额，最多两位小数';
+    if (label) fieldErrors[label] = label.includes('单价') ? '请填写有效单价，最多四位小数' : '请填写有效金额，最多两位小数';
   }
   const lineError = Object.keys(fieldErrors).length > 0;
 
@@ -673,7 +719,7 @@ export default function V2Page() {
   const set = (k, v) => {
     setShowValidation(true);
     clearUnassigned();
-    setCandidate((c) => ({ ...c, [k]: v }));
+    setCandidate((c) => ({ ...c, [k]: v, ...(k === 'buyUnitMilli' ? { buyUnitCent: null } : {}) }));
   };
 
   const withLines = (c, items) => ({
@@ -685,6 +731,12 @@ export default function V2Page() {
     quantity: items[0].quantity,
     unit: items[0].unit,
     buyUnitCent: items[0].buyUnitCent,
+    buyUnitMilli: items[0].buyUnitMilli,
+    settleUnitMilli: items[0].settleUnitMilli,
+    categoryName: items[0].categoryName,
+    workPart: items[0].workPart,
+    shiftNote: items[0].shiftNote,
+    isZeroMemo: items[0].isZeroMemo,
     recipient: items[0].recipient,
     costCent: sumLineCosts(items),
   });
@@ -692,7 +744,9 @@ export default function V2Page() {
   const changeLine = (index, key, value) => {
     setShowValidation(true);
     clearUnassigned();
-    setCandidate((c) => withLines(c, c.items.map((line, i) => (i === index ? { ...line, [key]: value } : line))));
+    setCandidate((c) => withLines(c, c.items.map((line, i) => i === index
+      ? { ...line, [key]: value, ...(key === 'buyUnitMilli' ? { buyUnitCent: null } : {}) }
+      : line)));
   };
 
   const addLine = () => {
@@ -708,6 +762,12 @@ export default function V2Page() {
           quantity: c.quantity,
           unit: c.unit,
           buyUnitCent: c.buyUnitCent,
+          buyUnitMilli: c.buyUnitMilli,
+          settleUnitMilli: c.settleUnitMilli,
+          categoryName: c.categoryName,
+          workPart: c.workPart,
+          shiftNote: c.shiftNote,
+          isZeroMemo: c.isZeroMemo,
           costCent: c.costCent,
           settlementReferenceCent: c.settlementReferenceCent,
           recipient: c.recipient,
@@ -734,7 +794,7 @@ export default function V2Page() {
       const items = c.items?.filter((_, i) => i !== index);
       if (!items?.length) return { ...c, mergeSourceLines: true };
       const next = withLines(c, items);
-      if (items.length === 1) return { ...next, items: undefined, mergeSourceLines: true };
+      if (items.length === 1) return { ...next, settlementReferenceCent: items[0].settlementReferenceCent, items: undefined, mergeSourceLines: true };
       const omitted = c.items[index]?.item?.trim();
       return { ...next, omittedItems: omitted?.length >= 2
         ? [...(c.omittedItems || []), { item: omitted, reason: '录入人确认删除此明细' }]
@@ -750,7 +810,7 @@ export default function V2Page() {
   const mergeLines = () => {
     if (!candidate.items) return collapseLines(null);
     const next = withLines(candidate, [candidate.items[0]]);
-    setCandidate({ ...next, items: undefined, omittedItems: undefined, mergeSourceLines: true, buyUnitCent: null,
+    setCandidate({ ...next, items: undefined, omittedItems: undefined, mergeSourceLines: true, buyUnitCent: null, buyUnitMilli: null, settleUnitMilli: null, isZeroMemo: false,
       costCent: candidate.costCent });
     setQuestion((current) => current?.field === 'items' ? null : current);
     setInvalidMap({});
@@ -762,7 +822,7 @@ export default function V2Page() {
 
   const create = async () => {
     setShowValidation(true);
-    if (candidate.projectId !== projectId || question?.field === 'items' || question?.field === 'projectId' || lineError || !candidate.costCent) return;
+    if (candidate.projectId !== projectId || (question?.field === 'items' && question?.reason !== 'zeroMemo') || question?.field === 'projectId' || lineError || candidate.costCent == null) return;
     const reqKey = `create-${user?.id || 0}-${projectId}-${crypto.randomUUID().slice(0, 12)}`;
     const payload = { kind, candidate, sourceText: sourceText || null, requestKey: reqKey };
     try {
@@ -1485,8 +1545,7 @@ export default function V2Page() {
                         ariaLabel={`第 ${i + 1} 项成本`} invalid={showValidation && !readOnlyDraft && !!fieldErrors[`第 ${i + 1} 项成本`]}
                         placeholder="成本"
                         valueCent={line.costCent}
-                        nullable={false}
-                        allowZero={false}
+                        nullable={true}
                         syncKey={syncKey}
                         onCommitCent={(v) => changeLine(i, 'costCent', v)}
                         onValidityChange={(inv) => setFieldInvalid(`line:${i}:cost`, inv)}
@@ -1494,11 +1553,10 @@ export default function V2Page() {
                       <MoneyInput
                         ariaLabel={`第 ${i + 1} 项进货单价`} invalid={showValidation && !readOnlyDraft && !!fieldErrors[`第 ${i + 1} 项进货单价`]}
                         placeholder="单价"
-                        valueCent={line.buyUnitCent}
-                        nullable={true}
-                        allowZero={false}
+                        valueCent={line.buyUnitMilli ?? (line.buyUnitCent == null ? null : line.buyUnitCent * 100)}
+                        unitPrice
                         syncKey={syncKey}
-                        onCommitCent={(v) => changeLine(i, 'buyUnitCent', v)}
+                        onCommitCent={(v) => changeLine(i, 'buyUnitMilli', v)}
                         onValidityChange={(inv) => setFieldInvalid(`line:${i}:unit`, inv)}
                       />
                       <MoneyInput
@@ -1534,8 +1592,7 @@ export default function V2Page() {
                       ariaLabel="成本" invalid={showValidation && !readOnlyDraft && !!fieldErrors['成本']}
                       style={control}
                       valueCent={candidate.costCent}
-                      nullable={false}
-                      allowZero={false}
+                      nullable={true}
                       syncKey={syncKey}
                       onCommitCent={(v) => set('costCent', v)}
                       onValidityChange={(inv) => setFieldInvalid('cost', inv)}
@@ -1546,11 +1603,10 @@ export default function V2Page() {
                     <MoneyInput
                       ariaLabel="进货单价" invalid={showValidation && !readOnlyDraft && !!fieldErrors['进货单价']}
                       style={control}
-                      valueCent={candidate.buyUnitCent}
-                      nullable={true}
-                      allowZero={false}
+                      valueCent={candidate.buyUnitMilli ?? (candidate.buyUnitCent == null ? null : candidate.buyUnitCent * 100)}
+                      unitPrice
                       syncKey={syncKey}
-                      onCommitCent={(v) => set('buyUnitCent', v)}
+                      onCommitCent={(v) => set('buyUnitMilli', v)}
                       onValidityChange={(inv) => setFieldInvalid('unit', inv)}
                     />
                   </label>
@@ -1817,14 +1873,14 @@ export default function V2Page() {
                   <>
                     <button
                       type="button"
-                      disabled={busy || !!lineError || !candidate.costCent || readOnlyDraft}
+                      disabled={busy || !!lineError || candidate.costCent == null || readOnlyDraft}
                       onClick={save}
                     >
                       保存本页修改
                     </button>
                     <button
                       type="button"
-                      disabled={busy || !!lineError || !candidate.costCent || (dirty && !needsAccount) || readOnlyDraft}
+                      disabled={busy || !!lineError || candidate.costCent == null || (dirty && !needsAccount) || readOnlyDraft}
                       onClick={submit}
                     >
                       提交财务审批
@@ -1834,6 +1890,18 @@ export default function V2Page() {
                 )}
               </div>
             </div>
+
+            <details>
+              <summary>记账大类、结算单价、作业部位与零成本确认</summary>
+              <fieldset disabled={readOnlyDraft} className="shark-grid">
+                {(candidate.items ?? [candidate]).map((line, index) => (
+                  <LineDetails key={index} line={line} categories={project?.categories ?? []}
+                    prefix={candidate.items ? `第 ${index + 1} 项` : ''} syncKey={syncKey}
+                    update={candidate.items ? (key, value) => changeLine(index, key, value) : set}
+                    onInvalid={(inv) => setFieldInvalid(candidate.items ? `line:${index}:settleUnit` : 'settleUnit', inv)} />
+                ))}
+              </fieldset>
+            </details>
 
           </section>
         </section>
@@ -1867,8 +1935,10 @@ export default function V2Page() {
                   项目 {project.name} · 成本 {yuan(p.candidate.costCent)} 元 · 本单实付 {p.candidate.paidCent == null ? '未知' : `${yuan(p.candidate.paidCent)} 元`} · 另还旧欠 {p.candidate.oldDebt?.amountCent == null ? '0.00' : yuan(p.candidate.oldDebt.amountCent)} 元 · 预计本单剩余应付 {formatExpectedRemaining(p.candidate)} 元
                 </p>
                 <p>旧欠原单业务号：{p.oldDebtBusinessNo || (p.candidate.oldDebt ? '待核原单' : '无')}</p>
-                {(p.candidate.items || [{ item: p.candidate.item, costCent: p.candidate.costCent, spec: p.candidate.spec }]).map((line, i) => (
-                  <p key={i}>第 {i + 1} 项：{line.item}{line.spec ? `（${line.spec}）` : ''} · {yuan(line.costCent)} 元</p>
+                {(p.candidate.items || [p.candidate]).map((line, i) => (
+                  <p key={i}>第 {i + 1} 项：{line.item}{line.spec ? `（${line.spec}）` : ''} · {yuan(line.costCent)} 元
+                    {line.categoryName && ` · ${line.categoryName}`}{line.isZeroMemo && ' · 已确认零成本结算/备忘'}
+                  </p>
                 ))}
                 <input
                   aria-label="退回原因"
@@ -2086,7 +2156,7 @@ export default function V2Page() {
                     {result.rows?.map((r, j) => (
                       <p key={j}>
                         {r.businessNo} · {r.item} {r.quantity}{r.unit}
-                        {role !== 'manager' && result.metric === 'buyUnit' && 'buyUnitCent' in r && <span> · 进货单价 {r.buyUnitCent == null ? '未知' : yuan(r.buyUnitCent) + ' 元'}</span>}
+                        {role !== 'manager' && result.metric === 'buyUnit' && 'buyUnitCent' in r && <span> · 进货单价 {r.buyUnitMilli != null ? money4(r.buyUnitMilli) + ' 元' : r.buyUnitCent == null ? '未知' : yuan(r.buyUnitCent) + ' 元'}</span>}
                         {role !== 'manager' && result.metric === 'settleUnit' && 'settlementReferenceCent' in r && <span> · 参考额 {r.settlementReferenceCent == null ? '未知' : yuan(r.settlementReferenceCent) + ' 元'}</span>}
                         {role !== 'manager' && result.metric === 'cost' && 'costCent' in r && <span> · 行成本 {yuan(r.costCent)} 元</span>}
                         {role !== 'manager' && r.paymentAllocation === 'unallocated' && <span> · 行实付未分摊</span>}
@@ -2103,7 +2173,7 @@ export default function V2Page() {
                 )}
               </article>
             ))}
-            <LedgerFilters key={projectId} canSort={canApprove} onApply={applyLedgerFilters} />
+            <LedgerFilters key={projectId} canSort={canApprove} categories={project?.categories ?? []} onApply={applyLedgerFilters} />
             {ledgerNotice && <p className="shark-notice" role="status">{ledgerNotice}</p>}
             {ledgerDetail && <LedgerDetail detail={ledgerDetail} busy={busy} maskAmounts={role === 'manager'}
               onClose={() => { detailSeq.current++; setLedgerDetail(null); }} onReverse={reverseLedgerDetail} />}

@@ -1,15 +1,18 @@
 import { useState } from 'react';
 import { adjustmentLabels } from '../../../lib/v2-labels.mjs';
+import { money4 } from '../../../lib/money.mjs';
 import { Amount } from './LedgerTimeline';
 
 export const ledgerKinds = { purchase: '采购', reimbursement: '报销', income: '项目收款', refund: '预付退款', prepay: '预付登记', standalone_payment: '独立付款' };
 
-export function LedgerFilters({ canSort, onApply }) {
+export function LedgerFilters({ canSort, categories = [], onApply }) {
   const apply = (event) => {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
     onApply({
       keyword: fields.get('keyword').trim(),
+      categoryName: fields.get('categoryName'),
+      spec: fields.get('spec').trim(),
       dateFrom: fields.get('dateFrom'),
       dateTo: fields.get('dateTo'),
       kind: fields.get('kind'),
@@ -22,6 +25,11 @@ export function LedgerFilters({ canSort, onApply }) {
       <form onSubmit={apply}>
         <label className="field"><span>关键词</span><input name="keyword" placeholder="品名、业务号、说明、往来方" maxLength={100} /></label>
         <div className="shark-grid">
+          <label className="field"><span>记账大类</span><select name="categoryName">
+            <option value="">全部</option>
+            {categories.map((name) => <option key={name} value={name}>{name}</option>)}
+          </select></label>
+          <label className="field"><span>规格</span><input name="spec" maxLength={100} /></label>
           <label className="field"><span>起始日期</span><input name="dateFrom" type="date" /></label>
           <label className="field"><span>结束日期</span><input name="dateTo" type="date" /></label>
           <label className="field"><span>业务类型筛选</span><select name="kind">
@@ -51,6 +59,12 @@ export function LedgerDetail({ detail, busy, onClose, onReverse, maskAmounts }) 
       {detail.supplier && <p>供应商/往来方：{detail.supplier}</p>}
       {detail.items.map((row) => (
         <p key={row.lineIndex}>{row.item}{row.spec && ` · ${row.spec}`} · {row.quantity}{row.unit}
+          {(row.categoryName || row.historySplit) && ` · ${row.categoryName ?? '历史整单分摊'}`}
+          {row.workPart && ` · 部位：${row.workPart}`}
+          {row.shiftNote && ` · 班次/备注：${row.shiftNote}`}
+          {!maskAmounts && row.buyUnitMilli != null && ` · 进货单价 ${money4(row.buyUnitMilli)} 元`}
+          {!maskAmounts && row.settleUnitMilli != null && ` · 结算单价 ${money4(row.settleUnitMilli)} 元`}
+          {!maskAmounts && row.isZeroMemo && ' · 已确认零成本结算/备忘'}
           {row.recipient && ` · 签收人：${row.recipient}`}
           {!maskAmounts && 'costCent' in row && <> · 行成本 <Amount cents={row.costCent} /></>}
         </p>

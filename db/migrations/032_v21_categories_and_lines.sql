@@ -99,3 +99,27 @@ SELECT p.event_id, p.project_id, p.doc_id, p.business_date, p.category_id,
        NULL, NULL, NULL, p.amount_cent
 FROM posted_allocation p
 WHERE p.basis = 'cost' AND NOT EXISTS (SELECT 1 FROM authoritative_events e WHERE e.id = p.event_id);
+
+-- Verify the materialized allocation before a categorized event can become immutable.
+CREATE TRIGGER check_categorized_cost_post BEFORE UPDATE OF state ON ledger_event
+WHEN NEW.state='posted' AND OLD.state<>'posted'
+ AND EXISTS(SELECT 1 FROM item_line WHERE event_id=NEW.id AND category_id IS NOT NULL)
+BEGIN
+  SELECT CASE WHEN EXISTS (
+    SELECT 1 FROM item_line i WHERE i.event_id=NEW.id AND (
+      i.category_id IS NULL OR i.line_cost_cent IS NULL OR
+      i.is_zero_memo <> (i.line_cost_cent=0 OR COALESCE(i.line_settle_cent=0,0))
+    )
+  ) THEN RAISE(ABORT,'incomplete categorized cost line') END;
+  SELECT CASE WHEN EXISTS (
+    SELECT category_id,SUM(line_cost_cent) FROM item_line WHERE event_id=NEW.id GROUP BY category_id
+    EXCEPT
+    SELECT l.category_id,SUM(l.amount_cent) FROM allocation a JOIN allocation_line l ON l.group_id=a.id
+    WHERE a.event_id=NEW.id AND a.basis='cost' GROUP BY l.category_id
+  ) OR EXISTS (
+    SELECT l.category_id,SUM(l.amount_cent) FROM allocation a JOIN allocation_line l ON l.group_id=a.id
+    WHERE a.event_id=NEW.id AND a.basis='cost' GROUP BY l.category_id
+    EXCEPT
+    SELECT category_id,SUM(line_cost_cent) FROM item_line WHERE event_id=NEW.id GROUP BY category_id
+  ) THEN RAISE(ABORT,'categorized cost allocation mismatch') END;
+END;
