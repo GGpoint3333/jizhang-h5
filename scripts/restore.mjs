@@ -21,6 +21,7 @@ import { v2SaveInvoice } from '../lib/v2-invoice.mjs';
 import { recordImportPreview, editImportRow, commitImport, rollbackImport } from '../lib/v2-excel-import.mjs';
 import { migrateEditableItems, rollbackEditableItems } from '../lib/v2-items-migration.mjs';
 import { audit } from '../lib/audit.mjs';
+import { replayModelConfig } from '../lib/v2-model-config.mjs';
 import { assertLedgerInvariants } from './lib/invariants.mjs';
 
 function parseArgs(argv) {
@@ -116,6 +117,7 @@ function dispatchReplay(db, entry, logged) {
   const user = resolveUser(db, entry.actor_id);
   const payload = JSON.parse(entry.payload_json);
   switch (entry.action) {
+    case 'saveModelConfig': return replayModelConfig(db, user, payload);
     case 'recordImportPreview': return recordImportPreview(db, user, payload);
     case 'editImportRow': return editImportRow(db, user, payload.x, payload.at);
     case 'commitImport': return commitImport(db, user, payload.x, payload.at);
