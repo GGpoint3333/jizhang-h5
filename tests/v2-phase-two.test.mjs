@@ -690,3 +690,68 @@ test('08 B20 模型空条件与未知大类不放行，B04 数字规格与空字
     assert.equal(result.rows.length, count);
   }
 });
+
+test('09 R04 与 R07 分栏，预付、保证金、退款分别改变对应余额', async t => {
+  const { db, admin, projects, accountId, manager } = fixture(t);
+  const projectId = projects[2];
+  const base = { projectId, conversationId: randomUUID() };
+  const pay = (kind, amountCent, extra = {}) => requestAndApprove(db, admin, {
+    projectId, accountId, payDate: businessDate, reason: '合成收口', requestKey: randomUUID(), kind, amountCent, ...extra,
+  });
+  pay('income', 2000000);
+  const { intent } = await queryText(db, admin, { ...base, text: '项目余额' });
+  const verify = (prepay, receivable) => {
+    const card = counterpartyBalances(db, admin, projectId);
+    assert.deepEqual([card.prepayUnappliedCent, card.receivableCent, card.costCent], [prepay, receivable, 0]);
+    const { closingBalances: b } = queryConfirm(db, admin, { ...base,
+      intent: { ...intent, intentType: 'cashSummary', basis: 'cash', metric: 'netCash' } });
+    assert.deepEqual([b.prepayUnappliedCent, b.receivableTotalCent, b.receivableOutstandingCent.bondCent],
+      [prepay, receivable, receivable]);
+  };
+  verify(0, 0);
+  const advance = pay('prepay', 500000, { itemSummary: '合成大门', contractTotalCent: 800000 });
+  verify(500000, 0);
+  pay('counterparty_out', 1000000, { lotKind: 'bond_out', counterparty: '合成保证金方',
+    dueDate: '2030-01-27', repayTo: '项目方' });
+  verify(500000, 1000000);
+  pay('refund', 100000, { sourceCashLineId: advance.cashLineIds[0] });
+  verify(400000, 1000000);
+  assert.equal(counterpartyBalances(db, admin, projects[0]).prepayUnappliedCent, 0);
+  assert.throws(() => counterpartyBalances(db, manager, projectId), /DENIED/);
+});
+
+test('09 管理签收数量与金额隔离，重复品名多规格仅在未命中时回退', async t => {
+  const { db, admin, projects, manager } = fixture(t);
+  const projectId = projects[2];
+  const base = { projectId, conversationId: randomUUID() };
+  const post = (item, spec, recipient) => {
+    const draft = createAndSubmitDraft(db, admin, { kind: 'purchase', sourceText: null, duplicateConfirmed: true, requestKey: randomUUID(),
+      candidate: { ...emptyFields, projectId, businessDate, item, spec, recipient, categoryName: '小料',
+        quantity: '2', unit: '个', buyUnitCent: 125, costCent: 250 } });
+    decideDraft(db, admin, { draftId: draft.draftId, expectedRevision: draft.revision, approved: true,
+      note: null, requestKey: randomUUID() });
+  };
+  post('接线铝管', '185型', '班组长-己');
+  post('接线铝管', '95型', '班组长-己');
+  post('接线铝管', '195型', '施工员-丁');
+  const ask = text => queryText(db, manager, { ...base, text });
+  for (const word of ['多少个','多少件','多少平方','多少米','多少吨','数量']) {
+    const parsed = await ask('班组长-己签收了哪些小料、各' + word);
+    const result = queryConfirm(db, manager, { ...base, intent: parsed.intent });
+    assert.equal(result.rows.length, 2);
+    assert.ok(result.rows.every(r => r.recipient === '班组长-己' && Number(r.quantity) === 2));
+    assert.doesNotMatch(JSON.stringify([parsed, result]), /(?:Cent|Milli|Price|Amount)"/u);
+  }
+  for (const word of ['多少钱','金额','成本','单价','价','元','余额','费用','花了','结算','应付','应收']) {
+    await assert.rejects(ask('班组长-己签收了哪些小料、各多少个，' + word), /DENIED/);
+  }
+  const { intent } = await ask('班组长-己签收了哪些小料');
+  const search = itemKeyword => queryConfirm(db, admin, { ...base,
+    intent: { ...intent, filters: { ...intent.filters, itemKeyword, recipient: null } } });
+  assert.deepEqual(search('接线铝管185 接线铝管95').rows.map(r => r.spec).sort(), ['185型','95型']);
+  assert.equal(search('接线铝管185 接线铜管95').status, 'empty');
+  const pair = await queryText(db, admin, { ...base, text: '接线铝管 185 型和 95 型' });
+  assert.equal(queryConfirm(db, admin, { ...base, intent: pair.intent }).rows.length, 2);
+  post('接线铝管185 接线铝管95', null, '班组长-己');
+  assert.equal(search('接线铝管185 接线铝管95').rows.length, 1);
+});

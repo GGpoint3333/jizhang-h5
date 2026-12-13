@@ -12,7 +12,7 @@ function Cash({ result }) {
   return <>
     <p>期间收入 {amount(f.cashInflowCent)} · 支出 {amount(f.cashOutflowCent)} · 净额 {amount(f.periodNetCashCent)}</p>
     <p>截至 {result.asOfDate} 现金余额 {amount(b.totalCashBalanceCent)}{!b.accountNames && <> · 未核销预付 {amount(b.prepayUnappliedCent)}
-      · 应收往来 {amount(b.receivableTotalCent)} · 代付应付 {amount(b.agentPayableOutstandingCent)}</>}</p>
+      · 应收往来 {amount(b.receivableTotalCent)}（押金、保证金、借款，不含预付） · 代付应付 {amount(b.agentPayableOutstandingCent)}</>}</p>
     {b.accounts.map(a => <p key={a.accountId}>{a.accountName} 收入 {a.inflowCount} 笔 {amount(a.cashInflowCent)} · 支出 {amount(a.cashOutflowCent)} · 余额 {amount(a.balanceCent)}</p>)}
     {b.lots?.map((l,i) => <p key={i}>{l.counterparty} {l.direction === 'payable' ? '应付' : '应收'} {amount(l.outstandingCent)}
       {l.dueDate && ' · 到期 ' + l.dueDate}{l.repayTo && ' · 归还给 ' + l.repayTo}</p>)}
@@ -36,7 +36,7 @@ export default function QueryTemplateCard(props) {
         {financial && r.itemTotals && <p>所列 {r.rows.length} 条 · <Totals data={r.itemTotals} /></p>}
         {financial && r.cashChangeCent != null && <p>所列 {r.rows.length} 条 · 现金净变动 {amount(r.cashChangeCent)}</p>}
         {financial && r.matchedLots && <>
-          <p>截至 {r.asOfDate} · 应收 {amount(r.receivableTotalCent)} · 代付应付 {amount(r.agentPayableOutstandingCent)}</p>
+          <p>截至 {r.asOfDate} · 应收 {amount(r.receivableTotalCent)}（不含预付） · 代付应付 {amount(r.agentPayableOutstandingCent)}</p>
           {r.matchedLots.map((l,i) => <p key={i}>{l.counterparty} · {amount(l.outstandingCent)} {l.dueDate} {l.repayTo}</p>)}
         </>}
         {financial && r.prepayUnappliedCent != null && <p>截至 {r.asOfDate} · 未核销预付 {amount(r.prepayUnappliedCent)}</p>}

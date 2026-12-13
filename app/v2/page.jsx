@@ -2467,7 +2467,8 @@ export default function V2Page() {
             </div>
             {answers}
             {canApprove && counterparty?.projectId === projectId && <details className="shark-card">
-              <summary>往来余额 · 应收 {yuan(counterparty.receivableCent)} 元 · 代付应付 {yuan(counterparty.agentPayableCent)} 元</summary>
+              <summary>往来余额 · 应收 {yuan(counterparty.receivableCent)} 元（押金、保证金、借款，不含预付）
+                {' · 未核销预付 '}{yuan(counterparty.prepayUnappliedCent)} 元 · 代付应付 {yuan(counterparty.agentPayableCent)} 元</summary>
               <p>项目成本 <Amount cents={counterparty.costCent} /> · 结算参考总额 <Amount cents={counterparty.settlementReferenceCent} />
                 {' · 结算与成本差额 '}<Amount cents={counterparty.settlementGapCent} /></p>
               {counterparty.lots.length === 0 && <p>暂无往来记录</p>}
