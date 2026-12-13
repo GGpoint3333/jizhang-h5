@@ -652,3 +652,41 @@ test('P3-2 查询按正式成本、期间现金、截止日往来分别计算，
   assert.doesNotMatch(JSON.stringify(run('items', 'lineList', {}, {}, manager)), /Cent"|Milli"|isZeroMemo"/);
   assert.throws(() => run('items', 'lineList', { zeroSettlement: true }, {}, manager), /DENIED/);
 });
+
+test('08 B20 模型空条件与未知大类不放行，B04 数字规格与空字符串清洗', async t => {
+  const { db, admin, projects, accountId } = fixture(t);
+  const base = { projectId: projects[2], conversationId: randomUUID() };
+  const previous = process.env.JIZHANG_LLM_API_KEY;
+  t.after(() => {
+    if (previous == null) delete process.env.JIZHANG_LLM_API_KEY;
+    else process.env.JIZHANG_LLM_API_KEY = previous;
+  });
+  process.env.JIZHANG_LLM_API_KEY = randomUUID();
+  db.prepare("UPDATE model_config SET enabled=1,endpoint='https://example.invalid/v1',model_version='isolated',api_key_ref='JIZHANG_LLM_API_KEY' WHERE id=1").run();
+  const ask = (text, patch = {}) => queryText(db, admin, { ...base, text }, { generate: async () => ({ object: {
+    intentType: 'aggregate', metric: 'totalCost', basis: 'cost', groupBy: 'none', limit: '',
+    period: { kind: 'all', relativePreset: 'none', dateFrom: '', dateTo: '' }, sort: { by: '', order: '' },
+    filters: { itemKeyword: '', category: '', recipient: '', supplier: '', spec: '', docKind: 'all', businessNo: '', ...patch },
+  } }) });
+  for (const [word, expected] of [['工具类','工具'], ['其他机械','机械'], ['其他人工','人工'],
+    ['项目部小料','小料'], ['广告','广告'], ['防水','防水费用']]) {
+    const r = await ask(word + '一共多少成本？');
+    assert.equal(r.parseSource, 'l1_llm');
+    assert.equal(r.intent.filters.category, expected);
+    assert.equal(r.needsInput, false);
+  }
+  const blocked = await ask('未知胶带一共多少成本？');
+  assert.equal(blocked.needsInput, true);
+  assert.equal(queryConfirm(db, admin, { ...base, intent: blocked.intent }).status, 'missing');
+  assert.equal((await ask('全项目总成本')).needsInput, false);
+  const elbows = await ask('弯头双单价', { itemKeyword: '弯头', spec: 25 });
+  assert.equal(elbows.intent.filters.spec, '25');
+  for (const item of ['SBS改性沥青防水卷材', '普通防水卷材', '接线铝管185型', '接线铝管95型', '接线铝管195型']) {
+    approveDraft(db, admin, base.projectId, accountId, { item, amount: 120, paid: null });
+  }
+  for (const [keyword, count] of [['SBS 防水卷材',1], ['接线铝管 185/95',2]]) {
+    const { intent } = await ask(keyword, { itemKeyword: keyword });
+    const result = queryConfirm(db, admin, { ...base, intent: { ...intent, intentType: 'items', metric: 'buyUnit' } });
+    assert.equal(result.rows.length, count);
+  }
+});

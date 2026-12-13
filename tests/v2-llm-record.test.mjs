@@ -297,3 +297,29 @@ test('UAT 账户筛选在入口和确认处均生效，缺失与歧义不回退�
     }
   }
 });
+
+test('08 R04 单行预付保留摘要和实付，缺金额、越权字段或多行不放行', () => {
+  const raw = { ...purchase, kind: 'prepay', paidAmountText: 5000, contractTotalText: 8000,
+    itemSummary: '', recipient: ' ', lines: [{ item: '铁艺大门', costText: 8000 }] };
+  const parsed = LlmRecordSchema.parse(raw);
+  assert.deepEqual(parsed.lines, []);
+  assert.equal(parsed.itemSummary, '铁艺大门');
+  assert.equal(recordCandidate(parsed, input).adjustment.amountCent, 500000);
+  for (const patch of [{ paidAmountText: '' }, { paidAmountText: 0 }, { lines: [line, line] },
+    { lines: [{ ...line, accountId: 1 }] }, { paidAmountText: 1.234 }]) {
+    assert.equal(LlmRecordSchema.safeParse({ ...raw, ...patch }).success, false);
+  }
+});
+
+test('08 R01 岗位前缀保留、R07 保证金与押金分流', () => {
+  for (const name of ['施工员-丁', '班组长-己']) {
+    const raw = { ...purchase, lines: [{ ...line, recipient: name.at(-1), buyUnitText: 0.433 }] };
+    const parsed = LlmRecordSchema.parse(raw);
+    assert.equal(recordCandidate(parsed, { ...input, text: name + '签收弯头' }).candidate.recipient, name);
+  }
+  for (const label of ['保证金', '履约保证金', '招标保证金', '押金']) {
+    assert.equal(detectAdjustmentDirection('昨天付了' + label + '500元').lotKind,
+      label === '押金' ? 'deposit_out' : 'bond_out');
+  }
+  assert.equal(detectAdjustmentDirection('收回履约保证金500元').kind, 'counterparty_return');
+});

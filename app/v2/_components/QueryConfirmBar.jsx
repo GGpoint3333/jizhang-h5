@@ -12,6 +12,8 @@ export default function QueryConfirmBar({ result, busy, onConfirm, role }) {
   const [intent, setIntent] = useState(result.intent);
   const { period, filters } = intent;
   const update = patch => setIntent({ ...intent, filters: { ...filters, ...patch } });
+  const emptyFilter = intent.requiresFilter && !period.dateFrom && !Object.entries(filters)
+    .some(([key, value]) => String(value || '').trim() && !(key === 'docKind' && value === 'all'));
   const invalid = Boolean(period.dateFrom) !== Boolean(period.dateTo) || period.dateFrom > period.dateTo;
   const style = { minWidth: 0, maxWidth: '100%', boxSizing: 'border-box', display: 'block', width: '100%' };
   const option = (key, label, choices, value, change) => <label key={key}>{label}
@@ -20,7 +22,7 @@ export default function QueryConfirmBar({ result, busy, onConfirm, role }) {
     </select></label>;
   return <div>
     <p>{result.question} · {metrics[intent.metric]} · {filters.docKind && kinds[filters.docKind]}</p>
-    {!result.needsInput && <>
+    {(!result.needsInput || intent.requiresFilter) && <>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 6 }}>
         {result.intent.filters.qtyHundredth != null && <label>数量<input style={style} type="number" step="0.01"
           defaultValue={result.intent.filters.qtyHundredth / 100} onChange={e => update({ qtyHundredth: e.target.value ? Math.round(e.target.valueAsNumber * 100) : undefined })} /></label>}
@@ -56,7 +58,7 @@ export default function QueryConfirmBar({ result, busy, onConfirm, role }) {
         <input type="checkbox" checked={!!filters.zeroSettlement} onChange={e => update({ zeroSettlement: e.target.checked })} />仅结算金额为零
       </label>}
       {invalid && <p>请补齐起止日期，结束日期不能早于开始日期。</p>}
-      <button type="button" disabled={busy || invalid} onClick={() => onConfirm(intent)}>确认查询</button>
+      <button type="button" disabled={busy || invalid || emptyFilter} onClick={() => onConfirm(intent)}>确认查询</button>
     </>}
   </div>;
 }
