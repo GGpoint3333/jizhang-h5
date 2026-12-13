@@ -670,7 +670,9 @@ test('P1-2 Browser E2E: 财务登记押金、老板审批、查账可见余额�
     const card = owner.getByTestId('v2-adjustments').locator('article').filter({ hasText: 'P12合成押金方' });
     await card.getByRole('button', { name: '批准调整' }).click();
     await owner.getByRole('button', { name: '⑤ 查账' }).click();
-    await owner.getByText(/往来余额 · 应收 45\.00 元/).click();
+    const balance = owner.getByText(/往来余额 · 应收 45\.00 元/);
+    assert.match(await balance.innerText(), /不含预付.*未核销预付/);
+    await balance.click();
     await owner.getByText(/P12合成押金方.*未结 45\.00 元.*2027-12-01.*P12合成归还方/).waitFor();
   } finally {
     await owner.close();
