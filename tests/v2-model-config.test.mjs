@@ -214,3 +214,30 @@ test('固定密钥路径轮换失败恢复旧配置，引用错位不加载密�
   assert.deepEqual(readdirSync(secrets), ['override.key']);
   assert.equal(loadModelKey(db, `file:llm-${randomUUID()}.key`), null);
 });
+
+test('UAT 连接诊断保留状态和耗时，不回显服务商内容且不重试', async t => {
+  const { db, admin } = fixture(t);
+  await save(db, admin, { apiKey: syntheticKey });
+  for (const [status, reason] of [[400,'HTTP_400_MODEL_NOT_FOUND'],[401,'HTTP_401_AUTH'],[429,'HTTP_429'],[503,'HTTP_503']]) {
+    let calls = 0;
+    const connect = (url, options, receive) => {
+      const req = new EventEmitter();
+      req.end = () => {
+        calls++;
+        const res = Readable.from([Buffer.from(JSON.stringify({error:{code:'model_not_found',message:syntheticKey}}))]);
+        res.statusCode = status;
+        res.headers = {};
+        receive(res);
+      };
+      return req;
+    };
+    await assert.rejects(testModelConfig(db,admin,{resolve,connect}), error => {
+      assert.equal(error.diagnostic.reason,reason);
+      assert.equal(error.diagnostic.httpStatus,status);
+      assert.ok(error.diagnostic.latencyMs >= 0);
+      assert.equal(JSON.stringify(error).includes(syntheticKey),false);
+      return true;
+    });
+    assert.equal(calls,1);
+  }
+});

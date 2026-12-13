@@ -155,6 +155,8 @@ export default function V2Page() {
   const [queryAnswers, setQueryAnswers] = useState([]);
   const conversationRef = useRef(null);
   const querySeq = useRef(0);
+  const [queryBusy, setQueryBusy] = useState(false);
+  const [recordOrigin, setRecordOrigin] = useState('');
   const [invoices, setInvoices] = useState([]);
   const [invoiceForm, setInvoiceForm] = useState({ internalNo: '', company: '', invoiceDate: localToday(), billedCent: null });
   const [attachmentDocId, setAttachmentDocId] = useState(0);
@@ -233,6 +235,8 @@ export default function V2Page() {
     if (scopeRef.current.projectId === id) return;
     extractSeq.current++;
     querySeq.current++;
+    setQueryBusy(false);
+    setRecordOrigin('');
     conversationRef.current = null;
     setQueryAnswers([]);
     setEntryClarify('');
@@ -868,9 +872,19 @@ export default function V2Page() {
   };
 
   const create = async (submitTogether = false) => {
-    if (submitLock.current) return;
+    if (submitLock.current) return setError('正在保存，请稍候。');
     setShowValidation(true);
-    if (priceConflicts.length || candidate.projectId !== projectId || (question?.field === 'items' && question?.reason !== 'zeroMemo') || ['projectId', 'direction'].includes(question?.field) || lineError || candidate.costCent == null) return;
+    if (!projectId || candidate.projectId !== projectId) return setError('项目已切换，请重新提取并核对。');
+    if (priceConflicts.length) return setError('请先选择冲突金额的计价方式。');
+    if (['projectId', 'direction'].includes(question?.field)) return setError(question.text || '请先确认项目和业务方向。');
+    if (lineError) {
+      const field = Object.keys(fieldErrors)[0];
+      return setError('无法保存，请检查' + field + '。详细原因见提交按钮上方。');
+    }
+    if (candidate.costCent == null) return setError('请补齐每项成本并核对合计。');
+    if (question?.field === 'items' && question.reason !== 'zeroMemo') {
+      return setError(question.text || '请先核对全部明细。');
+    }
     if (candidate.prepay && !canApprove) {
       setError('预付抵扣需要财务、老板或超管核对。');
       return;
@@ -1092,6 +1106,7 @@ export default function V2Page() {
       const current = () => shouldAcceptCtxResponse(ctxTokenRef.current, r.ctxToken) &&
         seq === extractSeq.current && scopeRef.current.projectId === pid && scopeRef.current.userId === uid;
       if (!current()) return;
+      setRecordOrigin((r.parseSource === 'l1_model' ? 'AI 解析' : '基础规则') + (r.fallbackReason ? ' · ' + r.fallbackReason : ''));
       setPriceConflicts([]);
       setInferredPrice(false);
       setPrepaySuggestion(null);
@@ -1112,7 +1127,7 @@ export default function V2Page() {
           setDraft(null);
           setQuestion(null);
           setActiveScreen('3');
-          setError(r.notice);
+          setError([r.notice,r.fallbackReason].filter(Boolean).join(' · '));
         } else {
           setError(r.permissionMessage || '当前草稿属于采购或报销。请在待办页登记资金业务。');
           setQuestion({ field: 'direction', text: r.permissionMessage || '请使用资金登记。' });
@@ -1126,6 +1141,11 @@ export default function V2Page() {
       setConflict(null);
       setError(r.notice || '');
       const parsed = { ...blank(pid), ...r.candidate, projectId: pid };
+      // A zero token is never a substitute for an unknown price on another line.
+      const explicitZero = r.question?.field === 'items' && !parsed.items && !r.priceConflicts?.length
+        && (r.question.reason === 'zeroMemo' || (r.unassigned?.length === 1 && /^0(?:\.0+)?元$/u.test(r.unassigned[0])
+          && /成本\s*(?:为|是)?\s*0(?:\.0+)?元/u.test(original)));
+      if (explicitZero && parsed.costCent == null) parsed.costCent = 0;
       if (parsed.prepay?.amountCent && !canApprove) {
         setError('预付抵扣来源仅限财务、老板或超管核对。请交由有权限的人员登记。');
         setQuestion({ field: 'direction', text: '请由有权限的人员核对预付款。' });
@@ -1146,7 +1166,7 @@ export default function V2Page() {
         }
       }
       setCandidate(parsed);
-      setQuestion(r.question);
+      setQuestion(explicitZero ? { ...r.question, reason: 'zeroMemo' } : r.question);
       setPriceConflicts(r.priceConflicts || []);
       setInferredPrice(Boolean(r.inferredPrice));
       setInvalidMap({});
@@ -1390,26 +1410,39 @@ export default function V2Page() {
     } catch {}
   };
 
+  const queryCall = async (action, input, seq) => {
+    setQueryBusy(true);
+    setError('');
+    try {
+      return await api('/api/v2', { method: 'POST', body: { action, input } });
+    } catch (e) {
+      if (seq === querySeq.current) setError(errorMessage(e));
+      throw e;
+    } finally {
+      if (seq === querySeq.current) setQueryBusy(false);
+    }
+  };
+
   const askEntry = async () => {
     if (!entryQueryInput.trim() || !projectId) return;
     conversationRef.current ??= crypto.randomUUID();
     const sentCtx = ctxTokenRef.current;
     const seq = ++querySeq.current;
     try {
-      const result = await call('queryText', { projectId, conversationId: conversationRef.current, text: entryQueryInput });
+      const result = await queryCall('queryText', { projectId, conversationId: conversationRef.current, text: entryQueryInput }, seq);
       if (ctxTokenRef.current !== sentCtx || seq !== querySeq.current) return;
       if (result.status === 'projectSelectionRequired') {
         setEntryClarify(result.question);
       } else {
         setEntryClarify('');
         setQueryAnswers((a) => [{ id: crypto.randomUUID(), text: entryQueryInput, result }, ...a]);
-        setEntryQueryInput('');
+        setEntryQueryInput(value => value === entryQueryInput ? '' : value);
       }
     } catch {}
   };
 
   const ask = async () => {
-    if (!queryInput.trim() || !projectId) return;
+    if (!queryInput.trim() || !projectId) return setError('请填写查账问题并选择项目。');
     conversationRef.current ??= crypto.randomUUID();
     const text = queryInput;
     const pid = projectId;
@@ -1417,7 +1450,7 @@ export default function V2Page() {
     const seq = ++querySeq.current;
     const sentCtx = ctxTokenRef.current;
     try {
-      const result = await call('queryText', { projectId, conversationId: conversationRef.current, text });
+      const result = await queryCall('queryText', { projectId, conversationId: conversationRef.current, text }, seq);
       if (
         ctxTokenRef.current !== sentCtx ||
         seq !== querySeq.current ||
@@ -1427,7 +1460,7 @@ export default function V2Page() {
         return;
       }
       setQueryAnswers((a) => [{ id: crypto.randomUUID(), text, result }, ...a]);
-      setQueryInput('');
+      setQueryInput(value => value === text ? '' : value);
     } catch {}
   };
 
@@ -1435,9 +1468,9 @@ export default function V2Page() {
     const context = ctxTokenRef.current;
     const seq = ++querySeq.current;
     try {
-      const result = await call('queryConfirm', { projectId, conversationId: conversationRef.current, intent });
+      const result = await queryCall('queryConfirm', { projectId, conversationId: conversationRef.current, intent }, seq);
       if (context !== ctxTokenRef.current || seq !== querySeq.current) return;
-      setQueryAnswers((answers) => answers.map((entry) => entry.id === id ? { ...entry, result } : entry));
+      setQueryAnswers((answers) => answers.map((entry) => entry.id === id ? { ...entry, result: { ...result, parseSource: entry.result.parseSource, fallbackReason: entry.result.fallbackReason } } : entry));
     } catch {}
   };
 
@@ -1483,7 +1516,7 @@ export default function V2Page() {
   if (!user) return <p>请先登录，再打开 v2。</p>;
   const control = { width: '100%', minWidth: 0, minHeight: 40, fontSize: 16, padding: '8px 10px', marginBottom: 4, boxSizing: 'border-box' };
   const answers = queryAnswers.map(({ id, text, result }) => (
-    <QueryTemplateCard key={id} text={text} result={result} role={role} busy={busy}
+    <QueryTemplateCard key={id} text={text} result={result} role={role} busy={queryBusy}
       onConfirm={(intent) => confirmQuery(id, intent)} />
   ));
   const show = (s) => screen === 'all' || screen === s;
@@ -1600,7 +1633,7 @@ export default function V2Page() {
               disabled={!projectsLoaded || !projectId}
               onChange={(e) => setEntryQueryInput(e.target.value)}
             />
-            <button type="button" onClick={askEntry} disabled={!projectsLoaded || !projectId || busy || !entryQueryInput.trim()}>
+            <button type="button" onClick={askEntry} disabled={!projectsLoaded || !projectId || queryBusy || !entryQueryInput.trim()}>
               入口查询
             </button>
             <button type="button" onClick={() => { if (screen === '1') setActiveScreen('5'); refresh(); }} disabled={!projectsLoaded || !projectId || busy}>
@@ -1660,6 +1693,7 @@ export default function V2Page() {
               readOnly={!!draft && !['editing', 'returned'].includes(draft.status)}
               onChange={(e) => {
                 extractSeq.current++;
+                setRecordOrigin('');
                 setSourceText(e.target.value);
                 setShowValidation(true);
                 setCandidate((c) => ({ ...c, mergeSourceLines: undefined }));
@@ -1713,6 +1747,7 @@ export default function V2Page() {
             {sourceText.trim() && !candidate.mergeSourceLines && (!draft || ['editing', 'returned'].includes(draft.status)) && (
               <button type="button" className="ghost" disabled={busy} onClick={mergeLines}>按单笔/单批合并录入</button>
             )}
+            {recordOrigin && <p data-testid="record-origin" role="status">{recordOrigin}</p>}
             {candidate.mergeSourceLines && <p role="status">已选单笔录入，请核对品名、数量和总成本。</p>}
             {projectSwitchHint && <button type="button" onClick={() => {
               const target = projects.find((entry) => entry.id === projectSwitchHint.id);
@@ -2406,7 +2441,7 @@ export default function V2Page() {
             <h2>正式业务查回 · {project?.name}</h2>
             <div className="shark-search">
               <input aria-label="查账问题" value={queryInput} onChange={(e) => setQueryInput(e.target.value)} placeholder="如：电表成本？那进货价呢？" />
-              <button type="button" onClick={ask} disabled={busy || !queryInput.trim() || !projectId}>提问查账</button>
+              <button type="button" onClick={ask} disabled={queryBusy || !projectId}>提问查账</button>
             </div>
             {answers}
             {canApprove && counterparty?.projectId === projectId && <details className="shark-card">

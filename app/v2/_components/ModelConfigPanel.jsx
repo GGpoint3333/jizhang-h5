@@ -79,7 +79,8 @@ export default function ModelConfigPanel() {
     setNotice('');
     try {
       const value = await api('/api/v2', { method: 'POST', body: { action: 'testModelConfig' } });
-      setNotice(`连通性测试通过，耗时 ${value.latencyMs} 毫秒。`);
+      const status = value.httpStatus ? 'HTTP ' + value.httpStatus : '未收到 HTTP 响应';
+      setNotice(`${value.ok ? '连接成功' : '连接失败'} · ${status} · ${value.latencyMs} ms · ${value.ok ? 'OK' : value.reason}`);
     } catch (error) {
       report(error);
     } finally { setBusy(false); }
@@ -118,7 +119,7 @@ export default function ModelConfigPanel() {
         <label><input type="checkbox" checked={form.enabled} onChange={(e) => setField('enabled', e.target.checked)} /> 启用模型配置</label>
         <div className="row">
           <button type="submit">保存模型配置</button>
-          <button type="button" disabled={!config.hasKey || dirty} onClick={test}>测试已保存配置</button>
+          <button type="button" disabled={!config.hasKey || dirty} onClick={test}>测试连接</button>
         </div>
       </fieldset>
     </form>}

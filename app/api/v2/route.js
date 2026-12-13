@@ -119,11 +119,12 @@ export async function POST(req) {
             question: { field: 'projectId', text: `是否切换到「${named.name}」？` } });
         }
         const direction = detectAdjustmentDirection(text);
-        const adjustment = (value, source, current) => json({
+        const adjustment = (value, source, current, fallbackReason) => json({
+          fallbackReason,
           ...ctx, sourceText: text, parseSource: source,
           ...(current.can('request', 'Adjustment') ? {
             adjustment: value, notice: source === 'l0_fallback'
-              ? '模型暂未响应，已切换基础提取，请核对补填。' : '已切换到资金登记，请核对金额、日期、账户和关联单据。',
+              ? '已使用基础规则，请核对补填。' : '已切换到资金登记，请核对金额、日期、账户和关联单据。',
           } : { permissionBlocked: true, permissionMessage: '资金收款、预付及往来登记仅限财务、老板或超管操作。' }),
         });
         if (direction && !ability.can('request', 'Adjustment')) return adjustment(direction, 'l0_rule', ability);
@@ -139,15 +140,15 @@ export async function POST(req) {
         const source = model?.fallback ? 'l0_fallback' : model ? 'l1_model' : 'l0_rule';
         if (direction) {
           const resolved = model?.adjustment?.kind === direction.kind ? model.adjustment : null;
-          return adjustment({ ...resolved, ...direction }, source, current.ability);
+          return adjustment({ ...resolved, ...direction }, resolved ? source : model?.fallback ? 'l0_fallback' : 'l0_rule', current.ability, model?.fallbackReason);
         }
         if (model?.adjustment) return adjustment(model.adjustment, source, current.ability);
         if (!current.ability.can('create', 'Draft')) throw denied();
         if (model?.candidate && !extracted.priceConflicts?.length) {
           return json({ ...refineRecordCandidate(model, text), ...ctx, sourceText: text, parseSource: source });
         }
-        return json({ ...extracted, ...ctx, parseSource: source,
-          ...(model?.fallback ? { notice: '模型暂未响应，已切换基础提取，请核对补填。' } : {}) });
+        return json({ ...extracted, ...ctx, parseSource: model?.fallback ? 'l0_fallback' : 'l0_rule', fallbackReason: model?.fallbackReason,
+          ...(model?.fallback ? { notice: '已使用基础规则，请核对补填。' } : {}) });
       }
       case 'shadow': {
         const input = parse(Input.extract, b.input);
@@ -160,6 +161,9 @@ export async function POST(req) {
       default: return json({ error: 'BAD_ACTION' }, 400);
     }
   } catch (e) {
+    if (b?.action === 'testModelConfig' && e.diagnostic) {
+      return json(e.diagnostic, 200, { 'cache-control': 'no-store' });
+    }
     if (['saveModelConfig', 'testModelConfig'].includes(b?.action)) {
       const allowed = ['BAD_INPUT', 'DENIED', 'KEY_CONFLICT', 'VERSION', 'INVALID_ENDPOINT',
         'KEY_REQUIRED_ON_ENDPOINT_CHANGE', 'MODEL_KEY_REQUIRED', 'MODEL_KEY_READ_ONLY',
