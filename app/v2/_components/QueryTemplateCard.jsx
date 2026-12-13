@@ -12,8 +12,8 @@ function Cash({ result }) {
   return <>
     <p>期间收入 {amount(f.cashInflowCent)} · 支出 {amount(f.cashOutflowCent)} · 净额 {amount(f.periodNetCashCent)}</p>
     <p>截至 {result.asOfDate} 现金余额 {amount(b.totalCashBalanceCent)} · 未核销预付 {amount(b.prepayUnappliedCent)}
-      · 代付应付 {amount(b.agentPayableOutstandingCent)}</p>
-    {b.accounts.map(a => <p key={a.accountId}>{a.accountName} 余额 {amount(a.balanceCent)}</p>)}
+      · 应收往来 {amount(b.receivableTotalCent)} · 代付应付 {amount(b.agentPayableOutstandingCent)}</p>
+    {b.accounts.map(a => <p key={a.accountId}>{a.accountName} 收入 {a.inflowCount} 笔 {amount(a.cashInflowCent)} · 支出 {amount(a.cashOutflowCent)} · 余额 {amount(a.balanceCent)}</p>)}
     {b.lots.map((l,i) => <p key={i}>{l.counterparty} {l.direction === 'payable' ? '应付' : '应收'} {amount(l.outstandingCent)}
       {l.dueDate && ' · 到期 ' + l.dueDate}{l.repayTo && ' · 归还给 ' + l.repayTo}</p>)}
   </>;
@@ -27,11 +27,13 @@ export default function QueryTemplateCard(props) {
     whiteSpace: 'normal', borderTop: '1px solid #e2e8f0', paddingTop: 6, marginTop: 6 }}>
     <p>问：{text} {r.periodLabel && '（统计期间：' + r.periodLabel + '）'}</p>
     {editable && <details>
-      <summary>修改条件 · {Object.entries(r.intent.filters).filter(([,v]) => v).map(([k,v]) => k === 'zeroSettlement' ? '零结算' : v).join(' · ') || '全项目'}</summary>
+      <summary>修改条件 · {Object.entries(r.intent.filters).filter(([,v]) => v).map(([k,v]) => k === 'qtyHundredth' ? '数量 ' + v / 100 : k === 'zeroSettlement' ? '零结算' : Array.isArray(v) ? v.join('、') : v).join(' · ') || '全项目'}</summary>
       <QueryConfirmBar key={r.queryId} {...props} />
     </details>}
     {r.status === 'confirmRequired' ? <QueryConfirmBar {...props} /> : r.status !== 'ok' ?
       <p>{r.question || r.message || '当前条件下未查到相关记录'}</p> : <>
+        {financial && r.itemTotals && <p>所列 {r.rows.length} 条 · <Totals data={r.itemTotals} /></p>}
+        {financial && r.cashChangeCent != null && <p>所列 {r.rows.length} 条 · 现金净变动 {amount(r.cashChangeCent)}</p>}
         {financial && r.periodFlow && <Cash result={r} />}
         {financial && r.summary && <p>共 {r.recordCount} 条 · <Totals data={r.summary} />
           {r.summary.cashOutCent != null && <> · 现金流入 {amount(r.summary.cashInCent)} · 现金流出 {amount(r.summary.cashOutCent)}</>}</p>}
@@ -44,7 +46,7 @@ export default function QueryTemplateCard(props) {
             {financial && <>
               {'costCent' in x && <> · 行成本 {amount(x.costCent)}</>}
               {'settlementReferenceCent' in x && <> · 参考额 {amount(x.settlementReferenceCent)}</>}
-              {r.metric === 'buyUnit' && 'buyUnitCent' in x && <> · 进货单价 {x.buyUnitMilli == null ? amount(x.buyUnitCent) : money4(x.buyUnitMilli) + ' 元'}</>}
+              {(r.metric === 'buyUnit' || x.buyUnitMilli != null) && 'buyUnitCent' in x && <> · 进货单价 {x.buyUnitMilli == null ? amount(x.buyUnitCent) : money4(x.buyUnitMilli) + ' 元'}</>}
               {r.metric === 'settleUnit' && x.settleUnitMilli != null && <> · 结算单价 {money4(x.settleUnitMilli)} 元</>}
               {x.paymentAllocation === 'unallocated' && ' · 行实付未分摊'}
               {x.principalCent != null && <> · 代付往来 {amount(x.principalCent)}</>}

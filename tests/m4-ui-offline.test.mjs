@@ -451,6 +451,42 @@ test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图�
     assert.equal(await entry.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     assert.equal(await card.evaluate(el => el.scrollWidth <= el.clientWidth), true);
   }
+  // Only stub transport here. The separate evaluator exercises the SQLite-backed query service.
+  const marker = '长规格'.repeat(32);
+  const total = { costCent: 12345, settlementCent: 20000, diffCent: 7655 };
+  const samples = {
+    items: { rows: [{ item: marker, businessNo: 'sample', costCent: 12345 }] },
+    aggregate: { summary: total, recordCount: 1, groups: [{ ...total, key: 'key', label: marker, count: 1 }] },
+    rank: { rows: [{ ...total, rank: 1, count: 1, label: marker }] },
+    reconcile: { checkedCount: 1, issueCount: 1, issues: [{ item: marker, statedCent: 12345, computedCent: 10000 }] },
+    cashSummary: { periodFlow: { cashInflowCent: 12345, cashOutflowCent: 0, periodNetCashCent: 12345 },
+      closingBalances: { accounts: [{ accountId: 1, accountName: marker, balanceCent: 12345 }], lots: [] } },
+  };
+  for (const width of [360, 390]) {
+    await entry.setViewportSize({ width, height: 820 });
+    for (const [intentType, sample] of Object.entries(samples)) {
+      const question = intentType + '-' + width;
+      await entry.route('**/api/v2', async route => {
+        const { action } = route.request().postDataJSON();
+        if (action !== 'queryText') return route.continue();
+        const intent = { intentType, filters: { itemKeyword: marker }, sort: {}, period: {}, metric: 'lineList' };
+        return route.fulfill({ json: { ...sample, queryId: crypto.randomUUID(), status: 'ok', intent } });
+      });
+      await entry.getByLabel('入口快捷提问').fill(question);
+      await entry.getByRole('button', { name: '入口查询' }).click();
+      const card = entry.getByTestId('v2-query-answer').first();
+      await card.getByText('问：' + question, { exact: true }).waitFor();
+      await card.locator('p').filter({ hasText: marker }).first().waitFor();
+      const fits = () => card.evaluate(el => document.documentElement.scrollWidth <= innerWidth &&
+        [el, ...el.querySelectorAll('p,summary,label,button')].every(node =>
+          !node.clientWidth || (node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight + 1)));
+      assert.ok(await fits(), question);
+      await card.locator('summary').click();
+      await card.getByRole('button', { name: '确认查询' }).waitFor();
+      assert.ok(await fits(), question + ' 核对条');
+      await entry.unroute('**/api/v2');
+    }
+  }
   await entry.close();
 
   // Screen 1 Denied: live revoke mid-session (A06) -> refresh / query returns 403 revoked state
