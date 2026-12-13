@@ -419,17 +419,25 @@ test('Batch 5: ADV-3 queryText secret project isolation, NEW-7 404 enumeration +
   assert.equal(probeMissing.status, 404);
   assert.deepEqual(probeExist.body, probeMissing.body);
 
-  // NEW-7: prepaySources M14 DTO allowed for employee/site, 403 for manager
+  // NEW-7: 预付款来源仅限财务、老板和超管
   const ppRes = await clients.admin.v2('requestAndApprove', {
     kind: 'prepay', projectId: pA, amountCent: 2000, accountId: acc, payDate: '2026-12-10',
     counterparty: '预付DTO厂', reason: 'B5预付DTO', requestKey: 'b5-pp-dto-1',
   });
   assert.equal(ppRes.status, 200);
-  const psEmp = await clients.employee.req(`/api/v2?resource=prepaySources&projectId=${pA}`);
-  assert.equal(psEmp.status, 200);
-  assert.ok(psEmp.body.sources.some((s) => s.unappliedCent === 2000));
-  const psMgr = await clients.manager.req(`/api/v2?resource=prepaySources&projectId=${pA}`);
-  assert.equal(psMgr.status, 403);
+  for (const actor of [clients.employee, clients.site, clients.manager]) {
+    for (const resource of ['prepaySources', 'openCounterpartyLots']) {
+      const denied = await actor.req(`/api/v2?resource=${resource}&projectId=${pA}`);
+      assert.equal(denied.status, 403);
+      assert.equal(denied.body.sources, undefined);
+      assert.equal(denied.body.lots, undefined);
+    }
+  }
+  for (const actor of [clients.finance, clients.admin]) {
+    const allowed = await actor.req(`/api/v2?resource=prepaySources&projectId=${pA}`);
+    assert.equal(allowed.status, 200);
+    assert.ok(allowed.body.sources.some((source) => source.unappliedCent === 2000));
+  }
 
   // NEW-8: trigger 403 extract + 409 VERSION conflict in pA -> audit_log records project_id=pA, denied / conflict
   const extDenied = await clients.finance.v2('extract', { text: '买电表1块65元', projectId: pA, today: '2026-12-10' });

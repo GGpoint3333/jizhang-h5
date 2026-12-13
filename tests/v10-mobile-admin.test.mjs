@@ -139,7 +139,7 @@ test('V10: 空库纯前端建项目、授权、过账与移动端脱敏', { time
   await click(site, '从文字提取候选');
   await site.waitForFunction(() => document.querySelector('[aria-label="成本"]')?.value === '30.00');
   await layout(site);
-  await click(site, '生成草稿');
+  await click(site, '仅保存草稿');
   const status = site.getByTestId('v2-draft-status');
   await status.waitFor();
   const draftId = (await status.innerText()).match(/#(\d+)/)[1];
@@ -283,7 +283,7 @@ test('V10: 空库纯前端建项目、授权、过账与移动端脱敏', { time
   await site.waitForFunction(() => document.querySelector('[aria-label="成本"]')?.value === '120.00');
   await click(site, '同成本');
   await site.waitForFunction(() => document.querySelector('[aria-label="本次实付"]')?.value === '120.00');
-  await click(site, '生成草稿');
+  await click(site, '仅保存草稿');
   await site.getByTestId('v2-draft-status').waitFor();
   const submitted = [];
   site.on('request', (req) => {
@@ -314,7 +314,7 @@ test('V10: 空库纯前端建项目、授权、过账与移动端脱敏', { time
   const expectedErrorIndex = errors.length;
   const badCreate = site.waitForResponse((response) => response.url().endsWith('/api/v2')
     && response.request().method() === 'POST' && response.request().postDataJSON()?.action === 'create');
-  await click(site, '生成草稿');
+  await click(site, '仅保存草稿');
   assert.equal((await badCreate).status(), 400);
   await site.getByTestId('v2-error').getByText(/检测到原话包含多笔事项/).waitFor();
   assert.doesNotMatch(await site.getByTestId('v2-error').innerText(), /MULTI_ITEM_REQUIRES_REVIEW/);
@@ -343,7 +343,7 @@ test('V10: 空库纯前端建项目、授权、过账与移动端脱敏', { time
     await site.getByLabel('单位', { exact: true }).fill('批');
     await site.getByLabel('进货单价', { exact: true }).fill('');
     await site.getByLabel('成本', { exact: true }).fill(cost);
-    await click(site, '生成草稿');
+    await click(site, '仅保存草稿');
     await site.getByTestId('v2-draft-status').waitFor();
     assert.equal(await site.getByLabel('原话证据').inputValue(), source);
   }

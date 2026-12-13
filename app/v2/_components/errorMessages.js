@@ -1,6 +1,8 @@
 const access = '当前账号无权执行此操作，请确认项目和账号权限。';
 const errors = {
   NEED_ACCOUNT: '已填写实付金额，请先选择付款账户后再提交审批。',
+  USE_ADJUSTMENT: '独立收款、预付及往来款请通过资金登记提交。',
+  DUPLICATE_CONFIRMATION: '近期有同品名同金额记录，请确认是否重复。',
   MULTI_ITEM_REQUIRES_REVIEW: '检测到原话包含多笔事项，请先点击「从文字提取候选」逐项确认，或明确选择「按单笔/单批合并录入」。',
   NEED_TARGET: '请先选择关联的原单或源预付款单，并核对可用余额。',
   ZERO_MEMO_CONFIRMATION: '请显式确认金额为零的结算或备忘行。',

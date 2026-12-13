@@ -6,8 +6,8 @@ import { initSchema, openDb, tx } from '../lib/db.mjs';
 import { applyMigrations, bootstrapAdmin, createUser } from '../lib/auth.mjs';
 import { adminCreateAccount, adminCreateProject, adminLinkAccount } from '../lib/v2-admin.mjs';
 import {
-  counterpartyBalances, createDraft, decideAdjustment, decideDraft, editDraft, factQuery, openOldDocs, grantRole, ledgerDetail, readDraft,
-  recentDuplicate, registerPayment, requestAndApprove, submitDraft,
+  counterpartyBalances, createAndSubmitDraft, createDraft, decideAdjustment, decideDraft, editDraft, factQuery, openOldDocs, grantRole, ledgerDetail, readDraft,
+  lookupReceipt, recentDuplicate, registerPayment, requestAndApprove, submitDraft,
 } from '../lib/v2.mjs';
 import { lineCostMilli, units4 } from '../lib/money.mjs';
 import { queryText } from '../lib/v2-query.mjs';
@@ -515,4 +515,40 @@ test('P1-2 审批闭环：采购代付、保证金代付、自付往来退回、
   assert.throws(() => ledgerDetail(db, manager, { projectId, businessNo: prepay.businessNo }), /NOT_FOUND/);
   assert.equal(query(db, admin, projectId, 'items', { browse: true, kind: 'agent_repay' }).cashRecords.length, 1);
   assertLedgerInvariants(db);
+});
+
+test('P2-2 合并提审原子写入、幂等、重复确认及业务权限', (t) => {
+  const { db, admin, manager, projects, accountId } = fixture(t);
+  const projectId = projects[2];
+  const candidate = { ...emptyFields, projectId, businessDate, item: '合成双轨材料', quantity: '1', unit: '个', costCent: 4180 };
+  const input = { kind: 'purchase', candidate, sourceText: null, requestKey: randomUUID() };
+  const count = () => db.prepare('SELECT COUNT(*) AS n FROM v2_draft').get().n;
+  assert.throws(() => createAndSubmitDraft(db, manager, input), /DENIED/);
+  assert.throws(() => createAndSubmitDraft(db, admin, { ...input, candidate: { ...candidate, paidCent: 100 } }), /NEED_ACCOUNT/);
+  assert.throws(() => createAndSubmitDraft(db, admin, { ...input, sourceText: '收到甲方工程款 41.80 元' }), /USE_ADJUSTMENT/);
+  assert.equal(count(), 0);
+  db.exec(`CREATE TEMP TRIGGER stop_atomic_receipt BEFORE INSERT ON v2_request
+    WHEN NEW.action='createAndSubmit' BEGIN SELECT RAISE(ABORT,'synthetic receipt failure'); END;`);
+  assert.throws(() => createAndSubmitDraft(db, admin, input), /synthetic receipt failure/);
+  db.exec('DROP TRIGGER stop_atomic_receipt');
+  assert.equal(count(), 0);
+  assert.throws(() => lookupReceipt(db, admin, { requestKey: input.requestKey }), /NOT_FOUND/);
+  const first = createAndSubmitDraft(db, admin, input);
+  assert.equal(first.status, 'pending');
+  assert.equal(first.revision, 1);
+  assert.ok(db.prepare('SELECT submitted_at FROM v2_draft WHERE id=?').get(first.draftId).submitted_at);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM ledger_event').get().n, 0);
+  assert.deepEqual(createAndSubmitDraft(db, admin, input), { ...first, replay: true });
+  assert.throws(() => createAndSubmitDraft(db, admin, { ...input, candidate: { ...candidate, costCent: 4181 } }), /KEY_CONFLICT/);
+  const second = { ...input, requestKey: randomUUID() };
+  assert.throws(() => createAndSubmitDraft(db, admin, second), /DUPLICATE_CONFIRMATION/);
+  assert.equal(count(), 1);
+  assert.equal(createAndSubmitDraft(db, admin, { ...second, duplicateConfirmed: true }).status, 'pending');
+  assert.equal(count(), 2);
+  const paidSource = requestAndApprove(db, admin, { kind: 'prepay', projectId: projects[0], accountId,
+    amountCent: 5000, payDate: businessDate, reason: '隔离合成预付', requestKey: randomUUID() });
+  assert.throws(() => createAndSubmitDraft(db, admin, { ...input, requestKey: randomUUID(),
+    candidate: { ...candidate, item: '不同材料', prepay: { amountCent: 500, sourceCashLineId: paidSource.cashLineIds[0] } },
+  }), /NEED_TARGET/);
+  assert.equal(count(), 2);
 });
