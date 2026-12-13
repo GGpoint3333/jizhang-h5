@@ -146,6 +146,7 @@ export default function V2Page() {
   const [prepayUndoPending, setPrepayUndoPending] = useState([]);
   const [adjustments, setAdjustments] = useState([]);
   const [adjForm, setAdjForm] = useState(blankAdjustment());
+  const [openLots, setOpenLots] = useState(null);
   const [undoReason, setUndoReason] = useState('');
   const [queryInput, setQueryInput] = useState('');
   const [entryQueryInput, setEntryQueryInput] = useState('');
@@ -173,6 +174,10 @@ export default function V2Page() {
   const [busy, setBusy] = useState(false);
   const [showValidation, setShowValidation] = useState(false);
   const [question, setQuestion] = useState(null);
+  const [priceConflicts, setPriceConflicts] = useState([]);
+  const [inferredPrice, setInferredPrice] = useState(false);
+  const [prepaySuggestion, setPrepaySuggestion] = useState(null);
+  const [projectSwitchHint, setProjectSwitchHint] = useState(null);
   const recorderRef = useRef(null);
   const streamRef = useRef(null);
 
@@ -239,6 +244,10 @@ export default function V2Page() {
     setInvalidMap({});
     setSyncKey((k) => k + 1);
     setQuestion(null);
+    setPriceConflicts([]);
+    setInferredPrice(false);
+    setPrepaySuggestion(null);
+    setProjectSwitchHint(null);
     setShowValidation(false);
     setDraft(null);
     setFacts([]);
@@ -439,7 +448,7 @@ export default function V2Page() {
 
   // 加载可用预付款源与未付原单列表（M14 PrepaySource / OpenOldDoc DTO）
   useEffect(() => {
-    if (!user?.id || !projectId || !['owner', 'finance', 'site', 'employee'].includes(role)) {
+    if (!user?.id || !projectId || !['owner', 'finance'].includes(role)) {
       setPrepaySources([]);
       setOldDocs([]);
       return;
@@ -679,7 +688,7 @@ export default function V2Page() {
       jobs.push(api('/api/v2', { method: 'POST', body: { action: 'openOldDocs', input: { projectId } } })
         .then((r) => { if (ctxTokenRef.current === sentCtx) setOldDocs(r.docs || []); }));
     }
-    if (['owner', 'finance', 'site', 'employee'].includes(role)) {
+    if (['owner', 'finance'].includes(role)) {
       jobs.push(api(`/api/v2?resource=prepaySources&projectId=${projectId}`)
         .then((r) => { if (ctxTokenRef.current === sentCtx) setPrepaySources(r.sources || []); }));
     }
@@ -743,6 +752,8 @@ export default function V2Page() {
   const set = (k, v) => {
     setShowValidation(true);
     clearUnassigned();
+    if (['buyUnitMilli', 'quantity', 'costCent'].includes(k)) setInferredPrice(false);
+    if (k === 'isZeroMemo' && v && question?.reason === 'zeroMemo') setQuestion(null);
     setCandidate((c) => ({ ...c, [k]: v, ...(k === 'buyUnitMilli' ? { buyUnitCent: null } : {}) }));
   };
 
@@ -771,6 +782,17 @@ export default function V2Page() {
     setCandidate((c) => withLines(c, c.items.map((line, i) => i === index
       ? { ...line, [key]: value, ...(key === 'buyUnitMilli' ? { buyUnitCent: null } : {}) }
       : line)));
+  };
+
+  const resolvePriceConflict = (entry, useComputed) => {
+    const update = (line) => useComputed ? { ...line, costCent: entry.computedCent }
+      : { ...line, costCent: entry.statedCent, buyUnitCent: null, buyUnitMilli: null };
+    setCandidate((previous) => previous.items
+      ? withLines(previous, previous.items.map((line, index) => index === entry.index ? update(line) : line))
+      : update(previous));
+    setPriceConflicts((previous) => previous.filter((conflict) => conflict.index !== entry.index));
+    if (priceConflicts.length === 1) setQuestion(null);
+    setSyncKey((n) => n + 1);
   };
 
   const addLine = () => {
@@ -847,7 +869,11 @@ export default function V2Page() {
   const create = async (submitTogether = false) => {
     if (submitLock.current) return;
     setShowValidation(true);
-    if (candidate.projectId !== projectId || (question?.field === 'items' && question?.reason !== 'zeroMemo') || ['projectId', 'direction'].includes(question?.field) || lineError || candidate.costCent == null) return;
+    if (priceConflicts.length || candidate.projectId !== projectId || (question?.field === 'items' && question?.reason !== 'zeroMemo') || ['projectId', 'direction'].includes(question?.field) || lineError || candidate.costCent == null) return;
+    if (candidate.prepay && !canApprove) {
+      setError('预付抵扣需要财务、老板或超管核对。');
+      return;
+    }
     if (submitTogether && needsAccount) {
       setError('请选择付款账户');
       accountRef.current?.focus({ preventScroll: true });
@@ -1038,6 +1064,11 @@ export default function V2Page() {
       setDraft(r);
       setCandidate(r.candidate);
       setSourceText(r.sourceText || '');
+      setPriceConflicts([]);
+      setInferredPrice(false);
+      setPrepaySuggestion(null);
+      setProjectSwitchHint(null);
+      setQuestion(null);
       setInvalidMap({});
       setSyncKey((k) => k + 1);
       setError('');
@@ -1049,7 +1080,7 @@ export default function V2Page() {
   const extract = async ({ keepDraft = false } = {}) => {
     if (!sourceText.trim() || !projectId || readOnlyDraft) return;
     setShowValidation(true);
-    if (dirty && !window.confirm('本页有未保存的手工修改。重新提取会替换本页候选，已保存的草稿仍可从“打开我的草稿”找回。继续吗？')) return;
+    if (role !== 'finance' && dirty && !window.confirm('本页有未保存的手工修改。重新提取会替换本页候选，已保存的草稿仍可从“打开我的草稿”找回。继续吗？')) return;
     const seq = ++extractSeq.current;
     const pid = projectId;
     const uid = user.id;
@@ -1057,19 +1088,28 @@ export default function V2Page() {
     const original = sourceText;
     try {
       const r = await call('extract', { text: original, projectId: pid, today: localToday(), ctxToken: sentCtx });
-      if (
-        !shouldAcceptCtxResponse(ctxTokenRef.current, r.ctxToken) ||
-        seq !== extractSeq.current ||
-        scopeRef.current.projectId !== pid ||
-        scopeRef.current.userId !== uid
-      ) {
+      const current = () => shouldAcceptCtxResponse(ctxTokenRef.current, r.ctxToken) &&
+        seq === extractSeq.current && scopeRef.current.projectId === pid && scopeRef.current.userId === uid;
+      if (!current()) return;
+      setPriceConflicts([]);
+      setInferredPrice(false);
+      setPrepaySuggestion(null);
+      setProjectSwitchHint(r.projectSwitchHint || null);
+      if (r.projectSwitchHint) {
+        setError('');
+        setQuestion(r.question);
         return;
       }
       if (r.permissionBlocked || r.adjustment) {
         if (r.adjustment && !keepDraft) {
-          setAdjForm({ ...blankAdjustment(r.adjustment.kind), ...(r.adjustment.lotKind ? { lotKind: r.adjustment.lotKind } : {}) });
+          const channel = r.adjustment.channel;
+          const matches = channel ? project.accounts.filter((account) => account.name === channel) : [];
+          setAdjForm({ ...blankAdjustment(r.adjustment.kind), ...r.adjustment,
+            accountId: matches.length === 1 ? matches[0].id : 0 });
+          setSyncKey((k) => k + 1);
           setCandidate(blank(pid));
           setDraft(null);
+          setQuestion(null);
           setActiveScreen('3');
           setError(r.notice);
         } else {
@@ -1080,15 +1120,34 @@ export default function V2Page() {
       }
       if (!keepDraft) {
         setDraft(null);
-        setKind(defaultDraftKind(role));
+        setKind(role === 'owner' && r.kind ? r.kind : defaultDraftKind(role));
       }
       setConflict(null);
-      setError('');
-      if (!r.candidate?.item?.trim() || !r.candidate.quantity || !r.candidate.unit) {
-        setError('未识别出可填入的明细，请检查数量/单位或直接下方手填。');
+      setError(r.notice || '');
+      const parsed = { ...blank(pid), ...r.candidate, projectId: pid };
+      if (parsed.prepay?.amountCent && !canApprove) {
+        setError('预付抵扣来源仅限财务、老板或超管核对。请交由有权限的人员登记。');
+        setQuestion({ field: 'direction', text: '请由有权限的人员核对预付款。' });
+        return;
       }
-      setCandidate({ ...blank(pid), ...r.candidate, projectId: pid });
+      if (parsed.prepay?.amountCent && canApprove) {
+        const reply = await api(`/api/v2?resource=prepaySources&projectId=${pid}`).catch(() => null);
+        if (!current()) return;
+        const sources = reply?.sources || [];
+        setPrepaySources(sources);
+        const matches = sources.filter((source) => source.unappliedCent >= parsed.prepay.amountCent
+          && (!parsed.supplier || parsed.supplier === (source.counterparty || source.payee)));
+        if (matches.length === 1) {
+          const [match] = matches;
+          parsed.prepay = { ...parsed.prepay, sourceCashLineId: match.cashLineId };
+          parsed.supplier ||= match.counterparty || match.payee;
+          setPrepaySuggestion({ id: match.cashLineId, amountCent: parsed.prepay.amountCent });
+        }
+      }
+      setCandidate(parsed);
       setQuestion(r.question);
+      setPriceConflicts(r.priceConflicts || []);
+      setInferredPrice(Boolean(r.inferredPrice));
       setInvalidMap({});
       setSyncKey((k) => k + 1);
     } catch {}
@@ -1129,6 +1188,11 @@ export default function V2Page() {
       if (r.kind) setKind(r.kind);
       setCandidate(r.candidate);
       setSourceText(r.sourceText || '');
+      setPriceConflicts([]);
+      setInferredPrice(false);
+      setPrepaySuggestion(null);
+      setProjectSwitchHint(null);
+      setQuestion(null);
       setInvalidMap({});
       setSyncKey((k) => k + 1);
       setOpenDrafts([]);
@@ -1139,7 +1203,7 @@ export default function V2Page() {
   };
 
   const submit = async () => {
-    if (!draft || readOnlyDraft || submitLock.current) return;
+    if (!draft || readOnlyDraft || submitLock.current || priceConflicts.length) return;
     setShowValidation(true);
     if (lineError) return;
     if (needsAccount) {
@@ -1270,7 +1334,16 @@ export default function V2Page() {
 
   const fundedBond = adjForm.kind === 'counterparty_out' && adjForm.lotKind === 'bond_out' && !!adjForm.agentPayer.trim();
   const settlingCounterparty = ['counterparty_return', 'agent_repay'].includes(adjForm.kind);
-  const adjustmentLots = (counterparty?.projectId === projectId ? counterparty.lots : [])
+  useEffect(() => {
+    setOpenLots(null);
+    if (!settlingCounterparty || !canApprove || !projectId) return;
+    let active = true;
+    api(`/api/v2?resource=openCounterpartyLots&projectId=${projectId}`)
+      .then((data) => { if (active) setOpenLots(data); })
+      .catch(() => { if (active) setError('往来单加载失败，请刷新后重试。'); });
+    return () => { active = false; };
+  }, [projectId, canApprove, settlingCounterparty, user?.id, counterparty]);
+  const adjustmentLots = (canApprove && openLots?.projectId === projectId ? openLots.lots : [])
     .filter((lot) => lot.outstandingCent > 0
       && lot.direction === (adjForm.kind === 'agent_repay' ? 'payable' : 'receivable'));
   const adjInvalid = adjForm.amountCent == null || (!fundedBond && !adjForm.accountId) || invalidMap.adjAmount
@@ -1289,6 +1362,7 @@ export default function V2Page() {
         payDate: adjForm.payDate,
         counterparty: settlingCounterparty ? null : adjForm.counterparty.trim() || null,
         reason: adjForm.reason.trim() || undefined,
+        ...(adjForm.kind === 'income' && adjForm.payee ? { payee: adjForm.payee } : {}),
         ...(adjForm.kind === 'prepay' ? { contractTotalCent: adjForm.contractTotalCent, itemSummary: adjForm.itemSummary.trim() || null } : {}),
         ...(adjForm.kind === 'refund' ? { sourceCashLineId: Number(adjForm.sourceCashLineId) } : {}),
         ...(adjForm.kind === 'standalone' && adjForm.targetEventId ? { targetEventId: Number(adjForm.targetEventId) } : {}),
@@ -1567,7 +1641,12 @@ export default function V2Page() {
               maxLength={2000}
               value={sourceText}
               readOnly={!!draft && !['editing', 'returned'].includes(draft.status)}
-              onChange={(e) => { setSourceText(e.target.value); setShowValidation(true); setCandidate((c) => ({ ...c, mergeSourceLines: undefined })); }}
+              onChange={(e) => {
+                extractSeq.current++;
+                setSourceText(e.target.value);
+                setShowValidation(true);
+                setCandidate((c) => ({ ...c, mergeSourceLines: undefined }));
+              }}
               style={{ ...control, minHeight: 56 }}
             />
             {draft && draft.status === 'returned' && draft.returnReason && (
@@ -1599,6 +1678,10 @@ export default function V2Page() {
                     setConflict(null);
                     setCandidate(blank(projectId));
                     setSourceText('');
+                    setPriceConflicts([]);
+                    setInferredPrice(false);
+                    setPrepaySuggestion(null);
+                    setProjectSwitchHint(null);
                     setQuestion(null);
                     setShowValidation(false);
                     setInvalidMap({});
@@ -1614,7 +1697,23 @@ export default function V2Page() {
               <button type="button" className="ghost" disabled={busy} onClick={mergeLines}>按单笔/单批合并录入</button>
             )}
             {candidate.mergeSourceLines && <p role="status">已选单笔录入，请核对品名、数量和总成本。</p>}
-            {question && question.field !== 'quantity' && <p role="status" data-testid="v2-question" className="shark-banner-clarify">请核对：{question.text}</p>}
+            {projectSwitchHint && <button type="button" onClick={() => {
+              const target = projects.find((entry) => entry.id === projectSwitchHint.id);
+              if (!target) return;
+              const original = sourceText;
+              selectProject(target);
+              setSourceText(original);
+            }}>切换到{projectSwitchHint.name}</button>}
+            {question && <p role="status" data-testid="v2-question" className="shark-banner-clarify">请核对：{question.text}</p>}
+            {priceConflicts[0] && <div className="row">
+              <button type="button" onClick={() => resolvePriceConflict(priceConflicts[0], true)}>
+                按单价重算金额 {yuan(priceConflicts[0].computedCent)} 元
+              </button>
+              <button type="button" onClick={() => resolvePriceConflict(priceConflicts[0], false)}>
+                采用原话总价 {yuan(priceConflicts[0].statedCent)} 元
+              </button>
+            </div>}
+            {inferredPrice && candidate.buyUnitMilli != null && <small>反算单价 {money4(candidate.buyUnitMilli)} 元</small>}
             <fieldset disabled={readOnlyDraft} style={{ minWidth: 0, padding: 0, margin: 0, border: 0 }}>
             {candidate.items ? (
               <section data-testid="v2-items">
@@ -1839,14 +1938,21 @@ export default function V2Page() {
                   nullable={false}
                   allowZero={false}
                   syncKey={syncKey}
-                  onCommitCent={(v) => { clearUnassigned(); setCandidate((c) => c.prepay ? { ...c, prepay: { ...c.prepay, amountCent: v } } : c); }}
+                  onCommitCent={(v) => {
+                    clearUnassigned();
+                    if (prepaySuggestion && v !== prepaySuggestion.amountCent) setPrepaySuggestion(null);
+                    setCandidate((c) => c.prepay ? { ...c, prepay: { ...c.prepay, amountCent: v,
+                      sourceCashLineId: prepaySuggestion && v !== prepaySuggestion.amountCent ? null : c.prepay.sourceCashLineId } } : c);
+                  }}
                   onValidityChange={(inv) => setFieldInvalid('prepay', inv)}
                 />
+                {!canApprove ? <p role="status">请由财务、老板或超管选择预付款单。</p> : (
                 <select
                   aria-label="选择预付款单"
                   style={control}
                   value={candidate.prepay.sourceCashLineId || ''}
                   onChange={(e) => {
+                    setPrepaySuggestion(null);
                     const srcId = Number(e.target.value) || null;
                     const src = prepaySources.find((s) => s.cashLineId === srcId);
                     setCandidate((c) => {
@@ -1873,7 +1979,11 @@ export default function V2Page() {
                     </option>
                   )}
                 </select>
-                {!candidate.prepay.sourceCashLineId && <p role="status">抵扣哪笔已付预付款？请选择预付款单。</p>}
+                )}
+                {canApprove && !question && !candidate.prepay.sourceCashLineId && <p role="status">抵扣哪笔已付预付款？请选择预付款单。</p>}
+                {!question && prepaySuggestion?.id === candidate.prepay.sourceCashLineId && (
+                  <p role="status" className="shark-banner-clarify">已预选唯一可用预付款单，请核对后提交。</p>
+                )}
               </div>
             )}
 
@@ -1924,8 +2034,8 @@ export default function V2Page() {
             )}
 
             </fieldset>
-            {showValidation && !readOnlyDraft && lineError && (
-              <ul className="shark-banner-error v2-validation" role="alert">{Object.entries(fieldErrors).map(([field, reason]) => (
+            {showValidation && !readOnlyDraft && lineError && !priceConflicts.length && (
+              <ul className="shark-banner-error v2-validation" role="alert">{Object.entries(fieldErrors).slice(0, 1).map(([field, reason]) => (
                 <li key={field}>{field}：{reason}</li>
               ))}</ul>
             )}
@@ -2060,6 +2170,11 @@ export default function V2Page() {
 
           <section data-testid="v2-adjustments" style={{ marginTop: 10 }}>
             <h2>预付 / 独立付款 / 退款与调整单</h2>
+            {role === 'finance' && <div className="row">
+              <textarea aria-label="资金登记原话" value={sourceText} maxLength={2000} style={control}
+                onChange={(event) => { extractSeq.current++; setSourceText(event.target.value); }} />
+              <button type="button" onClick={extract} disabled={busy || !projectId || !sourceText.trim()}>提取资金登记</button>
+            </div>}
             {role === 'finance' && (
               <p data-testid="v2-adj-finance-readonly" role="status" className="shark-notice">
                 调整单仅限老板或超管审批（财务仅可发起）。
@@ -2072,7 +2187,7 @@ export default function V2Page() {
                 value={adjForm.kind}
                 onChange={(e) => {
                   const nextKind = e.target.value;
-                  setAdjForm((f) => ({ ...f, kind: nextKind, sourceCashLineId: 0, targetEventId: 0,
+                  setAdjForm((f) => ({ ...f, kind: nextKind, payee: '', sourceCashLineId: 0, targetEventId: 0,
                     lotId: 0, contractTotalCent: null, itemSummary: '', agentPayer: '' }));
                   setSyncKey((k) => k + 1);
                 }}
@@ -2089,6 +2204,8 @@ export default function V2Page() {
                 <MoneyInput ariaLabel="预付参考合同总额" placeholder="参考合同总额（选填）" valueCent={adjForm.contractTotalCent}
                   syncKey={syncKey} allowZero={false} onValidityChange={(invalid) => setFieldInvalid('contractTotal', invalid)}
                   onCommitCent={(v) => setAdjForm((f) => ({ ...f, contractTotalCent: v }))} />
+                {adjForm.contractTotalCent != null && adjForm.amountCent != null &&
+                  <p>本笔合同参考差额 {yuan(adjForm.contractTotalCent - adjForm.amountCent)} 元</p>}
                 <input aria-label="预付品项摘要" placeholder="品项摘要（选填）" maxLength={200} value={adjForm.itemSummary}
                   onChange={(e) => setAdjForm((f) => ({ ...f, itemSummary: e.target.value }))} />
               </>}
@@ -2185,6 +2302,8 @@ export default function V2Page() {
               </select>
               <input aria-label="收付款日期" type="date" style={control} value={adjForm.payDate} onChange={(e) => setAdjForm((f) => ({ ...f, payDate: e.target.value }))} />
               <input aria-label="往来方" placeholder="供应商/往来方（选填）" style={control} disabled={settlingCounterparty} value={adjForm.counterparty} onChange={(e) => setAdjForm((f) => ({ ...f, counterparty: e.target.value }))} />
+              {adjForm.kind === 'income' && <input aria-label="收款方" placeholder="收款方（选填）" style={control}
+                value={adjForm.payee || ''} onChange={(e) => setAdjForm((f) => ({ ...f, payee: e.target.value }))} />}
               <input aria-label="登记说明" placeholder="事由/说明" style={control} value={adjForm.reason} onChange={(e) => setAdjForm((f) => ({ ...f, reason: e.target.value }))} />
               <button
                 type="button"

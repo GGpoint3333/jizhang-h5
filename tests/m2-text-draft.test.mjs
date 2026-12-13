@@ -758,3 +758,65 @@ test('P2-2 Browser E2E: 普通记录一键建单提审，资金句子按角色�
     assert.equal(mixed.body.adjustment, undefined);
   } finally { await site.close(); }
 });
+
+test('P2-2 Browser E2E: 价格冲突与账户各确认一次，共四步完成提审', async () => {
+  const page = await siteCtx.newPage();
+  try {
+    await page.goto(`${baseUrl}/v2?screen=2`);
+    await page.getByLabel('原话证据').fill('买合成冲突弯头3个每个0.433元共1.31元，本次实付1元');
+    await page.getByRole('button', { name: '从文字提取候选' }).click();
+    await page.getByRole('button', { name: '按单价重算金额 1.30 元' }).waitFor({ timeout: 8000 });
+    await page.getByRole('button', { name: '采用原话总价 1.31 元' }).click();
+    await page.getByLabel('付款账户', { exact: true }).selectOption(String(accountId));
+    await page.getByRole('button', { name: '确认并提交审批' }).click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="v2-draft-status"]')?.textContent?.includes('待审批'));
+    assert.equal(await page.getByLabel('成本', { exact: true }).inputValue(), '1.31');
+  } finally {
+    await page.close();
+  }
+});
+
+test('P2-2 Browser E2E: 老板唯一预付源待确认，现场提取不自动关联', async () => {
+  const counterparty = '合成抵扣商';
+  const payment = await v2(ownerCtx, 'requestAndApprove', {
+    kind: 'prepay', projectId, accountId, amountCent: 1200, counterparty,
+    payDate: new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' }),
+    reason: '测试预付来源', requestKey: 'synthetic-p22-prepay-browser',
+  });
+  assert.equal(payment.ok, true, JSON.stringify(payment.body));
+  const sources = await ownerCtx.request.get(`${baseUrl}/api/v2?resource=prepaySources&projectId=${projectId}`);
+  const match = (await sources.json()).sources.find((source) => source.counterparty === counterparty);
+  assert.ok(match);
+  const raw = `买合成抵扣板2张共8元，预付抵扣2元，供应商${counterparty}`;
+  const site = await v2(siteCtx, 'extract', { projectId, text: raw });
+  assert.equal(site.body.candidate.prepay.sourceCashLineId, null);
+  assert.equal(site.body.prepaySources, undefined);
+  const page = await ownerCtx.newPage();
+  try {
+    await page.goto(`${baseUrl}/v2?screen=2`);
+    await page.getByLabel('原话证据').fill(raw);
+    await page.getByRole('button', { name: '从文字提取候选' }).click();
+    await page.getByText('已预选唯一可用预付款单，请核对后提交。', { exact: true }).waitFor({ timeout: 8000 });
+    assert.equal(await page.getByLabel('选择预付款单', { exact: true }).inputValue(), String(match.cashLineId));
+  } finally {
+    await page.close();
+  }
+});
+
+test('P2-2 财务可以提取资金登记，现场无法把备用金和押金填成采购', async () => {
+  const page = await finCtx.newPage();
+  try {
+    await page.goto(`${baseUrl}/v2?screen=3`);
+    const income = '2026年1月17号中行收到出资方-乙打来的7万备用金，项目经理-甲收的';
+    await page.getByLabel('资金登记原话').fill(income);
+    await page.getByRole('button', { name: '提取资金登记' }).click();
+    await page.waitForFunction(() => document.querySelector('[aria-label="登记类型"]')?.value === 'income', null, { timeout: 6000 });
+    for (const text of [income, '10月23号付了租房一个月押金1850块，退租能退回来']) {
+      const denied = await v2(siteCtx, 'extract', { projectId, text });
+      assert.equal(denied.body.permissionBlocked, true);
+      assert.equal(denied.body.candidate, undefined);
+    }
+  } finally {
+    await page.close();
+  }
+});
