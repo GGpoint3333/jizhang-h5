@@ -10,7 +10,10 @@ import {
   lookupReceipt, recentDuplicate, registerPayment, requestAndApprove, submitDraft,
 } from '../lib/v2.mjs';
 import { lineCostMilli, units4 } from '../lib/money.mjs';
-import { queryText } from '../lib/v2-query.mjs';
+import { queryText, queryConfirm, resolvePeriod } from '../lib/v2-query.mjs';
+import { verifyL0Coverage } from '../lib/v2-l0-guard.mjs';
+import { projectVocabulary, QueryIntentSchema } from '../lib/v2-llm-query.mjs';
+import { logModelRun } from '../lib/v2-llm-client.mjs';
 import { extractCandidate } from '../lib/v2-extract.mjs';
 import { assertLedgerInvariants } from '../scripts/lib/invariants.mjs';
 
@@ -161,7 +164,7 @@ test('B90-05/10 已过账资金调整按类型、说明和往来方可查，管�
 });
 
 
-test('指定日期查账取闭区间，含结束日；非法范围不会查询全期', (t) => {
+test('指定日期查账取闭区间，含结束日；非法范围不会查询全期', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-12T04:00:00Z') });
   const { db, admin, projects, accountId, manager } = fixture(t);
   const projectId = projects[2];
@@ -178,7 +181,13 @@ test('指定日期查账取闭区间，含结束日；非法范围不会查询�
     const pending = submitDraft(db, admin, { draftId: draft.draftId, expectedRevision: draft.revision, requestKey: randomUUID() });
     decideDraft(db, admin, { draftId: draft.draftId, expectedRevision: pending.revision, approved: true, note: null, requestKey: randomUUID() });
   }
-  const ask = (text, user = admin) => queryText(db, user, { projectId, conversationId: randomUUID(), text });
+  const ask = async (text, user = admin) => {
+    const conversationId = randomUUID();
+    const result = await queryText(db, user, { projectId, conversationId, text });
+    if (result.status !== 'confirmRequired') return result;
+    assert.equal(result.costCent, undefined);
+    return queryConfirm(db, user, { projectId, conversationId, intent: result.intent });
+  };
   for (const text of [
     '12月1日至12月3日花了多少钱',
     '这个项目从12月1日至12月3日花了多少钱',
@@ -190,24 +199,24 @@ test('指定日期查账取闭区间，含结束日；非法范围不会查询�
     `${year}/12/1~${year}/12/3花了多少钱`,
     `${year}年12月1日—${year}年12月3日花了多少钱`,
   ]) {
-    const answer = ask(text);
+    const answer = await ask(text);
     assert.deepEqual([answer.costCent, answer.cashOutflowCent, answer.periodFrom, answer.periodTo], [2500, 300, `${year}-12-01`, `${year}-12-03`], text);
   }
-  const single = ask('12月3日花了多少钱');
+  const single = await ask('12月3日花了多少钱');
   assert.deepEqual([single.costCent, single.cashOutflowCent], [1500, 200]);
-  assert.equal(ask('12月1日至12月3日合成地板成本').rows.length, 2);
-  const slashDay = ask('这个项目12/1花了多少钱');
+  assert.equal((await ask('12月1日至12月3日合成地板成本')).rows.length, 2);
+  const slashDay = await ask('这个项目12/1花了多少钱');
   assert.deepEqual([slashDay.periodFrom, slashDay.periodTo, slashDay.costCent, slashDay.cashOutflowCent],
     ['2026-12-01', '2026-12-01', 1000, 100]);
   for (const period of ['本年度', '本年', '今年']) {
-    const annual = ask(`这个项目${period}花了多少钱`);
+    const annual = await ask(`这个项目${period}花了多少钱`);
     assert.deepEqual([annual.periodFrom, annual.periodTo, annual.costCent, annual.cashOutflowCent],
       ['2026-01-01', '2026-12-12', 15500, 1600]);
   }
-  const all = ask('这个项目花了多少钱');
+  const all = await ask('这个项目花了多少钱');
   assert.deepEqual([all.periodLabel, all.costCent, all.cashOutflowCent], ['全项目累计', 24500, 2500]);
   for (const text of [
-    '2026年2月30日花了多少钱', '12月5日至12月1日花了多少钱', '上周花了多少钱',
+    '2026年2月30日花了多少钱', '12月5日至12月1日花了多少钱',
     '12月1日之后花了多少钱', '12月1日至花了多少钱', '2026-12花了多少钱', '前天到今天花了多少钱',
     '这个项目十二月一日至十二月三日花了多少钱',
     '这个项目2026.2.30花了多少钱', '这个项目12/32花了多少钱', '这个项目上年度花了多少钱',
@@ -216,12 +225,12 @@ test('指定日期查账取闭区间，含结束日；非法范围不会查询�
     '这个项目7天内花了多少钱', '这个项目12月3日为止花了多少钱', '这个项目从12月1日开始花了多少钱',
     '这个项目7 天以内花了多少钱', '这个项目从昨天开始花了多少钱', '这个项目12月3日， 为止花了多少钱',
   ]) {
-    const answer = ask(text);
+    const answer = await ask(text);
     assert.equal(answer.status, 'needDateClarification', text);
     assert.equal(Object.hasOwn(answer, 'costCent'), false);
     assert.equal(Object.hasOwn(answer, 'cashOutflowCent'), false);
   }
-  assert.throws(() => ask('12月1日至12月3日花了多少钱', manager), /DENIED/);
+  await assert.rejects(() => ask('12月1日至12月3日花了多少钱', manager), /DENIED/);
 });
 
 
@@ -551,4 +560,57 @@ test('P2-2 合并提审原子写入、幂等、重复确认及业务权限', (t)
     candidate: { ...candidate, item: '不同材料', prepay: { amountCent: 500, sourceCashLineId: paidSource.cashLineIds[0] } },
   }), /NEED_TARGET/);
   assert.equal(count(), 2);
+});
+
+test('P3-1 覆盖门禁、确认后追问、SBS 不得丢失筛选及经理权限复核', async (t) => {
+  const { db, admin, projects, accountId, manager } = fixture(t);
+  const projectId = projects[2];
+  const conversationId = randomUUID();
+  const ask = (text, actor = admin) => queryText(db, actor, { projectId, conversationId, text });
+  for (const item of ['SBS防水卷材', '电表', '电表箱']) {
+    approveDraft(db, admin, projectId, accountId, { item, amount: 120, paid: null });
+  }
+  const direct = await ask('电表成本');
+  assert.equal(direct.decision, 'AUTO_EXECUTE');
+  assert.deepEqual(direct.rows.map((row) => row.item), ['电表']);
+  const env = { intent: direct.intent, parseSource: 'l0_rule', itemNames: ['电表'] };
+  assert.equal(verifyL0Coverage('电表成本', env), true);
+  for (const raw of ['电表和灯泡成本', '电表成本2', '谁的电表成本', '电表一共成本', '电表成本多少钱', '电表成本'.padStart(26)]) {
+    assert.equal(verifyL0Coverage(raw, env), false);
+  }
+  assert.equal(verifyL0Coverage('电表成本', { ...env, parseSource: 'l1_llm' }), false);
+  assert.equal(verifyL0Coverage('电表成本', { ...env, ambiguities: ['多义'] }), false);
+  assert.equal(QueryIntentSchema.safeParse({ ...direct.intent, periodLabel: '上月' }).success, false);
+  assert.equal((await ask('那结算价呢')).item, '电表');
+  const complex = await ask('SBS 防水卷材一共买了多少、花了多少钱？这些主材是不是咱们自己掏的现金？');
+  assert.equal(complex.decision, 'CONFIRM_REQUIRED');
+  assert.equal(complex.item, 'SBS防水卷材');
+  assert.equal(complex.costCent, undefined);
+  assert.equal((await ask('那结算价呢')).item, null);
+  await assert.rejects(() => ask('备用金余额', manager), /DENIED/);
+  assert.throws(() => queryConfirm(db, manager, { projectId, conversationId, intent: direct.intent }), /DENIED/);
+  const quantities = await ask('电表数量', manager);
+  assert.equal(quantities.rows.length, 1);
+  assert.doesNotMatch(JSON.stringify(quantities), /Cent"|Milli"/);
+  assert.deepEqual(projectVocabulary(db, admin, projects[0]), []);
+  assert.equal(projectVocabulary(db, admin, projectId).length, 3);
+  assert.deepEqual(projectVocabulary(db, manager, projects[0]), []);
+});
+
+test('P3-1 相对日期由服务器覆盖，036 允许老板写模型日志', (t) => {
+  const { db, admin, projects } = fixture(t, 35);
+  const owner = { id: createUser(db, admin, { loginSubject: 'audit-owner', displayName: '审计老板', role: 'owner', password: randomUUID() }), role: 'owner' };
+  const log = () => logModelRun(db, owner, projects[0], 'record', 'synthetic-model', 'TIMEOUT');
+  assert.throws(log, /read only/);
+  applyMigrations(db);
+  log();
+  assert.equal(db.prepare('SELECT fallback_reason FROM llm_run WHERE user_id=?').get(owner.id).fallback_reason, 'TIMEOUT');
+  for (const [relativePreset, start, end] of [
+    ['this_month', '2026-01-01', '2026-01-02'], ['this_week', '2025-12-29', '2026-01-02'],
+    ['last_week', '2025-12-22', '2025-12-28'], ['last_month', '2025-12-01', '2025-12-31'],
+    ['this_year', '2026-01-01', '2026-01-02'], ['day_before_yesterday', '2025-12-31', '2025-12-31'],
+  ]) {
+    const period = resolvePeriod({ relativePreset, dateFrom: '2030-01-01', dateTo: '2030-02-01' }, '2026-01-02');
+    assert.deepEqual([period.dateFrom, period.dateTo], [start, end]);
+  }
 });

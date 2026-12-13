@@ -200,7 +200,7 @@ test('035 从 034 增量升级与事务回滚，既有模型和查账信息保�
   assert.equal(db.prepare('SELECT MAX(version) AS n FROM schema_migration').get().n, 34);
   applyMigrations(db);
   applyMigrations(db);
-  assert.equal(db.prepare('SELECT MAX(version) AS n FROM schema_migration').get().n, 35);
+  assert.equal(db.prepare('SELECT MAX(version) AS n FROM schema_migration').get().n, 36);
   assert.deepEqual(db.prepare('SELECT enabled,endpoint,api_key_ref,model_version FROM model_config').get(), oldConfig);
   assert.deepEqual({ ...db.prepare('SELECT provider_type,timeout_ms FROM model_config').get() },
     { provider_type: 'openai_compatible', timeout_ms: 5000 });
