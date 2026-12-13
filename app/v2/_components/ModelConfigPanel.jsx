@@ -60,6 +60,14 @@ export default function ModelConfigPanel() {
   const save = async (event) => {
     event.preventDefault();
     if (busy || !form) return;
+    const invalid = Array.from(event.currentTarget.elements).find(el => el.willValidate &&
+      (!el.validity.valid || (el.required && !el.value.trim())));
+    if (invalid) {
+      setNotice(invalid.type === 'url' ? '请填写有效的模型服务地址' : invalid.type === 'number'
+        ? '超时须为 1000 至 5000 毫秒的整数' : '请填写模型名称');
+      invalid.focus();
+      return;
+    }
     setBusy(true);
     setNotice('');
     requestKey.current ??= crypto.randomUUID();
@@ -91,7 +99,7 @@ export default function ModelConfigPanel() {
     <summary>大模型配置</summary>
     {notice && <p role="status">{notice}</p>}
     <button type="button" disabled={busy} onClick={load}>{busy ? '刷新中…' : '重新加载模型配置'}</button>
-    {form && <form onSubmit={save} autoComplete="off">
+    {form && <form noValidate onSubmit={save} autoComplete="off">
       <fieldset disabled={busy}>
         <label className="field">供应商协议
           <select value={form.providerType} onChange={(e) => setField('providerType', e.target.value)}>

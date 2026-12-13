@@ -446,6 +446,7 @@ test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图�
     await entry.getByRole('button', { name: '提问查账' }).click();
     const card = entry.getByTestId('v2-query-answer').first();
     await card.getByText(/未按物料分摊/).waitFor();
+    await card.getByText('修改更多条件').click();
     await card.getByLabel('规格').fill('无匹配规格');
     await card.getByRole('button', { name: '确认查询' }).click();
     await card.getByText('当前条件下未查到相关记录').waitFor();
@@ -482,7 +483,7 @@ test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图�
         [el, ...el.querySelectorAll('p,summary,label,button')].every(node =>
           !node.clientWidth || (node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight + 1)));
       assert.ok(await fits(), question);
-      await card.locator('summary').click();
+      await card.locator('summary').first().click();
       await card.getByRole('button', { name: '确认查询' }).waitFor();
       assert.ok(await fits(), question + ' 核对条');
       await entry.unroute('**/api/v2');

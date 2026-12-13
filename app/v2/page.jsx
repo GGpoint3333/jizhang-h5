@@ -1351,19 +1351,67 @@ export default function V2Page() {
     }
   };
 
+  const [recentReceipts, setRecentReceipts] = useState([]);
+  const [receiptLoading, setReceiptLoading] = useState(false);
+  useEffect(() => {
+    if (screen === '4' && receiptView) document.querySelector('[data-testid="v2-receipt"]')?.scrollIntoView({ block: 'center' });
+  }, [screen, receiptView]);
+  useEffect(() => {
+    setRecentReceipts([]);
+    if (screen !== '4' || !projectId || !role || role === 'manager') return;
+    let active = true;
+    setReceiptLoading(true);
+    // 只组合当前角色原有可读数据，不列出其他用户的请求标识。
+    Promise.all([
+      queryFacts(projectId, 'items', { browse: true }),
+      api('/api/v2?resource=' + (canApprove ? 'pending' : 'myDrafts') + '&projectId=' + projectId),
+      canApprove ? api('/api/v2?resource=adjustments&projectId=' + projectId) : null,
+    ]).then(([facts, drafts, funds]) => {
+      if (!active) return;
+      const posted = new Map();
+      for (const row of [...facts.items, ...(facts.cashRecords || [])]) {
+        if (!posted.has(row.businessNo)) posted.set(row.businessNo, { businessNo: row.businessNo,
+          date: row.businessDate, name: row.item || row.itemSummary || adjustmentLabels[row.kind], status: '已过账' });
+      }
+      const waiting = drafts.drafts.filter(d => !d.status || d.status === 'pending').map(d => ({
+        draftId: d.draftId, name: d.candidate?.item || d.item, date: d.candidate?.businessDate || d.businessDate, status: '待审',
+      }));
+      for (const row of funds?.adjustments || []) {
+        if (row.status === 'pending') waiting.push({ adjustmentId: row.adjustmentId, name: row.itemSummary || row.reason ||
+          adjustmentLabels[row.kind], date: row.payDate, status: '待审' });
+      }
+      setRecentReceipts([...waiting, ...posted.values()].sort((a,b) => (b.date || '').localeCompare(a.date || '')).slice(0,20));
+    }).catch(e => { if (active) setError(errorMessage(e)); })
+      .finally(() => { if (active) setReceiptLoading(false); });
+    return () => { active = false; };
+  }, [screen, projectId, role, canApprove]);
+
   const lookupReceiptByKey = async (keyOverride = null) => {
+    const context = ctxTokenRef.current;
     const k = String(keyOverride || receiptLookupKey || lostReceiptReqKey || '').trim();
     if (!k) return;
+    setReceiptView(null);
     setBusy(true);
     setError('');
     try {
+      if (/^BMX/i.test(k) || recentReceipts.some(row => row.businessNo === k)) {
+        const detail = await api(`/api/v2?resource=ledgerDetail&projectId=${projectId}&businessNo=${encodeURIComponent(k)}`);
+        if (context !== ctxTokenRef.current) return;
+        setReceiptView({ ...detail, postedDetail: true, projectName: project.name });
+        return;
+      }
       const rec = await api(`/api/v2?resource=receipt&requestKey=${encodeURIComponent(k)}`);
+      if (context !== ctxTokenRef.current) return;
+      if (rec.projectId && rec.projectId !== projectId) return setError('请先切换至回执所属项目');
       setReceiptView({ ...rec, requestKey: k, projectName: projects.find((p) => p.id === rec.projectId)?.name || project?.name });
       setLostReceiptReqKey('');
       setActiveScreen('4');
       await clearReceiptPending(k);
     } catch (e) {
-      setError(errorMessage(e));
+      if (context !== ctxTokenRef.current) return;
+      setReceiptView(null);
+      setError(errorMessage(e) + (['BAD_INPUT', 'NOT_FOUND'].includes(e.code)
+        ? '。业务号以 BMX 开头，也可输入原请求标识，建议从下方列表点选。' : ''));
     } finally {
       setBusy(false);
     }
@@ -1483,7 +1531,7 @@ export default function V2Page() {
         return;
       }
       setQueryAnswers((a) => [{ id: crypto.randomUUID(), text, result }, ...a]);
-      setQueryInput(value => value === text ? '' : value);
+
     } catch {}
   };
 
@@ -1577,6 +1625,9 @@ export default function V2Page() {
   return (
     <main className="shark-shell" data-testid="v2-page">
       <TopBar title="工程记账" />
+      {show('2') && draft?.status === 'approved' && <p role="status" className="shark-notice">
+        本单已过账，仅供查看（如需更正请发起冲销）
+      </p>}
 
       <header className="shark-hero">
         <div className="shark-hero-row">
@@ -2439,7 +2490,7 @@ export default function V2Page() {
           <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
             <input
               aria-label="按请求标识查回回执"
-              placeholder="输入回执编号查回"
+              placeholder="BMX 业务号或原请求标识"
               style={{ ...control, marginBottom: 0, flex: 1 }}
               value={receiptLookupKey}
               onChange={(e) => setReceiptLookupKey(e.target.value)}
@@ -2448,7 +2499,28 @@ export default function V2Page() {
               查回回执
             </button>
           </div>
-          {receiptView ? (
+          <h3>最近回执（最多 20 条）</h3>
+          {receiptLoading ? <p role="status">正在加载回执…</p> : !recentReceipts.length && <p>当前项目暂无可见回执</p>}
+          {recentReceipts.map(row => <button type="button" className="picker-row" disabled={busy}
+            key={row.businessNo || (row.draftId ? 'd' + row.draftId : 'a' + row.adjustmentId)}
+            onClick={() => {
+              setError('');
+              setReceiptLookupKey(row.businessNo || '');
+              if (row.businessNo) lookupReceiptByKey(row.businessNo);
+              else setReceiptView({ waiting: row, projectName: project.name });
+            }}>
+            {row.date} · {row.name} · {row.status} · {row.businessNo || '待过账 #' + (row.draftId || row.adjustmentId)}
+          </button>)}
+          {receiptView?.waiting ? <article data-testid="v2-receipt" className="shark-card">
+            <b>{receiptView.projectName} · 待审</b>
+            <p>{receiptView.waiting.date} {receiptView.waiting.name} · 尚未生成正式业务号</p>
+          </article> : receiptView?.postedDetail ? <article data-testid="v2-receipt" className="shark-card">
+            <b>{receiptView.businessDate} · 已过账 · {receiptView.businessNo}</b>
+            {receiptView.items.map((item, i) => <p key={i}>{item.item} {item.spec} · {item.quantity}{item.unit}
+              {item.costCent != null && <> · 成本 <Amount cents={item.costCent} /></>}</p>)}
+            {receiptView.amountCent != null && <p>{receiptView.itemSummary || adjustmentLabels[receiptView.kind]} · <Amount cents={receiptView.amountCent} /></p>}
+            {receiptView.paidCent != null && <p>本单实付 <Amount cents={receiptView.paidCent} /></p>}
+          </article> : receiptView ? (
             <article data-testid="v2-receipt" className="shark-card">
               <header className="shark-hero">
                 项目：{receiptView.projectName || project?.name} · 业务号：<b>{receiptView.businessNo}</b>
@@ -2480,6 +2552,7 @@ export default function V2Page() {
             <h2>正式业务查回 · {project?.name}</h2>
             <div className="shark-search">
               <input aria-label="查账问题" value={queryInput} onChange={(e) => setQueryInput(e.target.value)} placeholder="如：电表成本？那进货价呢？" />
+              <button type="button" className="ghost" aria-label="清空原句" onClick={() => setQueryInput('')}>清空</button>
               <button type="button" onClick={ask} disabled={queryBusy || !projectId || !queryInput.trim()} data-reason={queryBusy ? "请稍候" : "请先输入问题"}>{queryBusy ? "查询中…" : "提问查账"}</button>
             </div>
             {answers}

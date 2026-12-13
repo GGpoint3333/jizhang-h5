@@ -956,6 +956,9 @@ test('UX P0 移动端触控、导航保留、B03 仅命中已有规格', async (
     accountId: null, oldDebt: null, prepay: null };
   const draft = await v2(siteCtx, 'createAndSubmit', { kind: 'purchase', sourceText: null, candidate, requestKey: crypto.randomUUID() });
   assert.ok(draft.ok, JSON.stringify(draft.body));
+  const mine = await siteCtx.request.get(baseUrl + '/api/v2?resource=myDrafts&projectId=' + projectId);
+  const waiting = (await mine.json()).drafts.find(row => row.draftId === draft.body.draftId);
+  assert.deepEqual([waiting.status, waiting.item, waiting.businessDate], ['pending', candidate.item, candidate.businessDate]);
   const approved = await v2(finCtx, 'decide', { draftId: draft.body.draftId, expectedRevision: draft.body.revision,
     approved: true, note: null, requestKey: crypto.randomUUID() });
   assert.ok(approved.ok, JSON.stringify(approved.body));
@@ -993,6 +996,13 @@ test('UX P0 移动端触控、导航保留、B03 仅命中已有规格', async (
       const card = page.getByTestId('v2-query-answer').first();
       await card.getByRole('button', { name: '确认查询' }).click();
       await card.getByText('仅查到 185 型记录，95 型无记录').waitFor();
+      assert.equal(await page.getByLabel('查账问题').inputValue(), '接线铝管 185 型和 95 型');
+      await page.getByLabel('清空原句').click();
+      assert.equal(await page.getByLabel('查账问题').inputValue(), '');
+      await go('待办');
+      await page.getByRole('button', { name: '④ 回执' }).click();
+      await page.locator('.picker-row').filter({ hasText: '接线铝管' }).first().click();
+      await page.getByTestId('v2-receipt').getByText(/接线铝管/).waitFor();
       await go('我的');
       await go('查账');
       await card.getByText('仅查到 185 型记录，95 型无记录').waitFor();
