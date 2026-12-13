@@ -13,8 +13,9 @@ import {
 import { abilityOf } from '@/lib/v2-policy.mjs';
 import { detectAdjustmentDirection, extractCandidate, refineRecordCandidate } from '@/lib/v2-extract.mjs';
 import { modelRecord } from '@/lib/v2-llm-record.mjs';
+import { projectVocabulary } from '@/lib/v2-llm-query.mjs';
 import { shadowCompare } from '@/lib/v2-shadow.mjs';
-import { queryText } from '@/lib/v2-query.mjs';
+import { queryText, queryConfirm } from '@/lib/v2-query.mjs';
 import { v2Invoices, v2SaveInvoice } from '@/lib/v2-invoice.mjs';
 import { getImportBatch, editImportRow, commitImport, rollbackImport } from '@/lib/v2-excel-import.mjs';
 
@@ -91,7 +92,8 @@ export async function POST(req) {
       case 'submit': return json(submitDraft(d, user, b.input));
       case 'decide': return json(decideDraft(d, user, b.input));
       case 'query': return json(factQuery(d, user, b.input));
-      case 'queryText': return json(queryText(d, user, b.input));
+      case 'queryText': return json(await queryText(d, user, b.input));
+      case 'queryConfirm': return json(queryConfirm(d, user, b.input));
       case 'openOldDocs': return json(openOldDocs(d, user, b.input));
       case 'requestPrepayUndo': return json(requestPrepayUndo(d, user, b.input), 201);
       case 'decidePrepayUndo': return json(decidePrepayUndo(d, user, b.input));
@@ -130,7 +132,7 @@ export async function POST(req) {
         const complex = /(?:借给|押金|预付款|报销|备用金|代付|部位|施工于|台班|结算单价|签收|打包|一口价)/u.test(text);
         const model = direction || extracted.unassigned.length || complex
           || (extracted.question && !extracted.priceConflicts?.length && !['zeroMemo', 'ambiguous'].includes(extracted.question.reason))
-          ? await modelRecord(d, user, { ...input, today, categoryNames: active.categories, itemNames: [] }, extracted)
+          ? await modelRecord(d, user, { ...input, today, categoryNames: active.categories, itemNames: projectVocabulary(d, user, projectId) }, extracted)
           : null;
         const current = abilityOf(d, user, projectId);
         if (!current.role) throw denied();

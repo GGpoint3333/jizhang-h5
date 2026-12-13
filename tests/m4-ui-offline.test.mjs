@@ -182,13 +182,19 @@ test('M16 / Q-D13: 默认全项目累计标明期间、成本现金双指标、�
   assert.equal(q1.status, 200);
   assert.equal(q1.body.metric, 'costAndCash');
   assert.equal(q1.body.periodLabel, '全项目累计');
-  assert.equal(q1.body.costCent, 7500);
-  assert.equal(q1.body.cashOutflowCent, 2000);
+  assert.equal(q1.body.status, 'confirmRequired');
+  assert.equal(q1.body.costCent, undefined);
+  const confirmed = await v2(finCtx, 'queryConfirm', { projectId: pA, conversationId: conv, intent: q1.body.intent });
+  assert.equal(confirmed.body.costCent, 7500);
+  assert.equal(confirmed.body.cashOutflowCent, 2000);
 
   // Ask 电表 成本 -> follow-up 那结算价呢？ inherits item 电表
   const q2 = await v2(finCtx, 'queryText', { projectId: pA, conversationId: conv, text: '电表成本多少' });
   assert.equal(q2.status, 200);
   assert.equal(q2.body.item, '电表');
+  assert.equal(q2.body.status, 'confirmRequired');
+  const accepted = await v2(finCtx, 'queryConfirm', { projectId: pA, conversationId: conv, intent: q2.body.intent });
+  assert.equal(accepted.body.status, 'ok');
   const q3 = await v2(finCtx, 'queryText', { projectId: pA, conversationId: conv, text: '那结算价呢' });
   assert.equal(q3.status, 200);
   assert.equal(q3.body.item, '电表');
@@ -742,6 +748,7 @@ test('V4-NEW-2 + V4-NEW-7 + V4-NEW-8(2) Browser E2E: 屏3退款选源预付审�
   await finAppPg.locator('[data-testid="v2-query"]').filter({ hasText: '整单结算参考 600.00 元' }).waitFor();
   await finAppPg.getByLabel('查账问题').fill('胶带结算价是多少');
   await finAppPg.getByRole('button', { name: '提问查账' }).click();
+  await finAppPg.getByRole('button', { name: '确认查询', exact: true }).click();
   await finAppPg.locator('[data-testid="v2-query-answer"]').filter({ hasText: '整单结算参考 600.00 元' }).waitFor();
 
   // V5-SUG-1: 在屏③选择 refund 源预付后切换项目，adjForm 必须清空 sourceCashLineId 与金额，禁用提交

@@ -1429,6 +1429,16 @@ export default function V2Page() {
     } catch {}
   };
 
+  const confirmQuery = async (id, intent) => {
+    const context = ctxTokenRef.current;
+    const seq = ++querySeq.current;
+    try {
+      const result = await call('queryConfirm', { projectId, conversationId: conversationRef.current, intent });
+      if (context !== ctxTokenRef.current || seq !== querySeq.current) return;
+      setQueryAnswers((answers) => answers.map((entry) => entry.id === id ? { ...entry, result } : entry));
+    } catch {}
+  };
+
   const saveInvoice = async () => {
     if (invoiceForm.billedCent == null || invalidMap.invoiceBilled || !invoiceForm.internalNo.trim() || !invoiceForm.company.trim()) return;
     try {
@@ -2394,15 +2404,22 @@ export default function V2Page() {
             {queryAnswers.map(({ id, text, result }) => (
               <article key={id} data-testid="v2-query-answer" style={{ overflowWrap: 'anywhere', borderTop: '1px solid #e2e8f0', paddingTop: 6, marginTop: 6 }}>
                 <p style={{ margin: '2px 0' }}>问：{text} {result.periodLabel ? `（统计期间：${result.periodLabel}）` : ''}</p>
-                {['needItem', 'needMetric', 'needDateClarification', 'projectSelectionRequired'].includes(result.status) ? (
+                {result.status === 'confirmRequired' ? (
+                  <div>
+                    <p>{result.question} {result.item || (result.needsInput ? '' : '当前项目')}</p>
+                    <p>{({ cost: '成本', costAndCash: '成本和现金流出', buyUnit: '进货单价', settleUnit: '结算参考',
+                      quantity: '数量', ownPaid: '本单实付', lineList: '明细' })[result.metric] || '查询条件'}</p>
+                    {!result.needsInput && <button type="button" disabled={busy} onClick={() => confirmQuery(id, result.intent)}>确认查询</button>}
+                  </div>
+                ) : ['needItem', 'needMetric', 'needDateClarification', 'projectSelectionRequired'].includes(result.status) ? (
                   <p>{result.question}</p>
-                ) : result.status === 'missing' ? (
+                ) : ['missing', 'empty'].includes(result.status) ? (
                   <p>未查到 {result.item || ''}</p>
                 ) : result.metric === 'costAndCash' && role !== 'manager' ? (
                   <p>新增成本 {yuan(result.costCent)} 元 · 现金流出 {yuan(result.cashOutflowCent)} 元</p>
                 ) : (
                   <>
-                    <p>品名 {result.item}{role !== 'manager' && <> · 指标 {result.metric === 'buyUnit' ? '进货单价' : result.metric === 'settleUnit' ? '结算参考' : result.metric === 'ownPaid' ? '本单实付' : '行成本'}</>}</p>
+                    <p>品名 {result.item}{role !== 'manager' && <> · 指标 {result.metric === 'buyUnit' ? '进货单价' : result.metric === 'settleUnit' ? '结算参考' : result.metric === 'ownPaid' ? '本单实付' : result.metric === 'quantity' ? '数量' : result.metric === 'lineList' ? '明细' : '行成本'}</>}</p>
                     {result.rows?.map((r, j) => (
                       <p key={j}>
                         {r.businessNo} · {r.item} {r.quantity}{r.unit}
