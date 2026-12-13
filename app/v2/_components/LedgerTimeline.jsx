@@ -17,7 +17,7 @@ export default function LedgerTimeline({ facts, documents, cashRecords = [], mas
   const rowsByNumber = (f) => f.businessNo;
   const showRow = (f) => {
     const isCash = Boolean(f.kind);
-    const name = isCash ? (adjustmentLabels[f.kind] || '资金调整') : f.item;
+    const name = f.kind === 'purchase' ? f.item + ' · 本单实付' : isCash ? (adjustmentLabels[f.kind] || '资金调整') : f.item;
     return (
       <article className="shark-line-row" key={`${f.businessNo}/${f.lineIndex ?? 0}`}>
         <span className="shark-cat-icon" aria-hidden="true">{name?.[0] || '料'}</span>
@@ -59,7 +59,7 @@ export default function LedgerTimeline({ facts, documents, cashRecords = [], mas
           <h3>{date || '日期未知'}</h3>
           <span>{rows.length} 行</span>
           {!maskAmounts && visibleCosts.length > 0 && visibleCosts.length === itemRows.length && (
-            <span>当日成本 <Amount cents={visibleCosts.reduce((total, value) => total + value, 0)} /></span>
+            <span>所列成本 <Amount cents={visibleCosts.reduce((total, value) => total + value, 0)} /></span>
           )}
           {!maskAmounts && paid.length > 0 && (
             <span>已知实付 <Amount cents={paid.reduce((total, value) => total + value, 0)} /></span>

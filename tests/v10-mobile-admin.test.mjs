@@ -65,7 +65,7 @@ test('V10: 空库纯前端建项目、授权、过账与移动端脱敏', { time
           undersized: [...document.querySelectorAll('input, select, textarea')].filter(visible)
             .filter((el) => parseFloat(getComputedStyle(el).fontSize) < 16).map((el) => el.outerHTML.split('>')[0]),
           short: [...document.querySelectorAll('button')].filter(visible)
-            .filter((el) => el.getBoundingClientRect().height < 38).map((el) => el.textContent.trim()),
+            .filter((el) => el.getBoundingClientRect().height < 48).map((el) => el.textContent.trim()),
         };
       });
       assert.ok(measure.over <= 0, `${viewport.width}px: overflow ${measure.over}`);
@@ -101,6 +101,7 @@ test('V10: 空库纯前端建项目、授权、过账与移动端脱敏', { time
   await admin.getByLabel('绑定账户').locator('option', { hasText: 'V10隔离资金' }).waitFor({ state: 'attached' });
   // 未绑定账户重进页面后仍可选择。
   await admin.reload();
+  await click(admin, '我的');
   await click(admin, '⑥ 管理');
   await admin.getByLabel('绑定账户').selectOption({ label: 'V10隔离资金（V10-FUNDS）' });
   await click(admin, '绑定资金账户');
@@ -125,15 +126,15 @@ test('V10: 空库纯前端建项目、授权、过账与移动端脱敏', { time
   await admin.getByText('密码已重置', { exact: true }).waitFor();
   assert.equal(await admin.getByLabel('新密码').inputValue(), '');
 
-  await click(admin, '⑤ 查账');
+  await click(admin, '查账');
   await admin.getByTestId('v2-facts-empty').waitFor();
   const site = await login('v10-local-site', changedPassword);
   await site.getByTestId('screen-2').waitFor();
   assert.equal(await site.getByRole('button', { name: '⑥ 管理' }).count(), 0);
-  await click(site, '① 入口');
+  await click(site, '查账');
   const dock = site.getByTestId('bottomnav');
-  await dock.getByRole('link', { name: '记账', exact: true }).click();
-  assert.equal(new URL(site.url()).hash, '#screen-2');
+  await dock.getByRole('button', { name: '记账 +', exact: true }).click();
+  assert.equal(new URL(site.url()).searchParams.get('screen'), '2');
   await site.getByTestId('screen-2').waitFor();
   await site.getByLabel('原话证据').fill('买螺栓15个每个2元');
   await click(site, '从文字提取候选');
@@ -155,10 +156,10 @@ test('V10: 空库纯前端建项目、授权、过账与移动端脱敏', { time
   await layout(fin);
   await pending.getByRole('button', { name: '审批过账' }).click();
   await pending.waitFor({ state: 'detached' });
-  await click(fin, '② 草稿');
+  await click(fin, '记账 +');
   assert.equal(await fin.getByRole('button', { name: '从文字提取候选' }).count(), 0);
-  await fin.getByRole('button', { name: '前往 ③ 待办审批' }).waitFor();
-  await click(fin, '前往 ⑤ 查账');
+  await fin.getByTestId('screen-2').waitFor();
+  await click(fin, '查账');
   await fin.getByTestId('screen-5').getByText(/行成本 30\.00 元/).waitFor();
   await click(fin, '累计成本');
   await fin.getByTestId('v2-query').getByText('累计成本 · 30.00 元').waitFor();
@@ -176,12 +177,14 @@ test('V10: 空库纯前端建项目、授权、过账与移动端脱敏', { time
   await managerAudit.locator('article').first().waitFor();
   assert.doesNotMatch(await managerAudit.innerText(), /\d+\.\d{2}\s*元/);
   await layout(manager);
-  await admin.getByRole('button', { name: '全部', exact: true }).click();
-  await admin.getByTestId('screen-1').waitFor();
+  assert.equal(await admin.getByTestId('screen-1').count(), 0);
+  assert.equal(await admin.locator('.bottomnav button').count(), 4);
+  await click(admin, '待办');
   await layout(admin);
   await click(admin, '④ 回执');
   await admin.getByTestId('screen-4').waitFor();
   await layout(admin);
+  await click(admin, '我的');
   await click(admin, '⑥ 管理');
   const grant = admin.getByTestId('v2-grant').filter({ hasText: /V10-manager.*管理/ });
   await grant.getByRole('button', { name: '收回授权' }).click();
@@ -201,7 +204,7 @@ test('V10: 空库纯前端建项目、授权、过账与移动端脱敏', { time
   await admin.getByLabel('项目名称').fill('V10第二工程');
   await click(admin, '创建项目');
   await admin.getByTestId('v2-active-project-name').getByText('V10第二工程').waitFor();
-  await click(admin, '全部');
+  await click(admin, '查账');
   await admin.getByTestId('v2-facts-empty').waitFor();
   const selector = admin.getByTestId('v2-project');
   await selector.selectOption(firstProject);
@@ -241,7 +244,7 @@ test('V10: 空库纯前端建项目、授权、过账与移动端脱敏', { time
   }
 
   await selector.selectOption(firstProject);
-  await click(admin, '③ 待办');
+  await click(admin, '待办');
   await admin.getByLabel('登记类型').selectOption('income');
   await admin.getByLabel('调整单金额').fill('123.45');
   await admin.getByLabel('登记账户').selectOption({ label: 'V10隔离资金' });
@@ -250,7 +253,7 @@ test('V10: 空库纯前端建项目、授权、过账与移动端脱敏', { time
   const incoming = admin.getByTestId('v2-adjustments').locator('article').filter({ hasText: '合成甲方' });
   await incoming.getByRole('button', { name: '批准调整' }).click();
   await incoming.getByText(/已过账/).waitFor();
-  await click(admin, '⑤ 查账');
+  await click(admin, '查账');
   await click(admin, '净现金');
   await admin.getByText('现金流入（收款/退款回流）：+123.45 元', { exact: true }).waitFor();
   await admin.getByText('筛选与排序', { exact: true }).click();
@@ -270,6 +273,7 @@ test('V10: 空库纯前端建项目、授权、过账与移动端脱敏', { time
   await admin.getByText('操作审计', { exact: true }).click();
   await admin.getByText('审批红字冲销', { exact: true }).first().waitFor();
 
+  await click(admin, '我的');
   await click(admin, '⑥ 管理');
   await admin.getByLabel('资金账户编码').fill('V10-FUNDS-B');
   await admin.getByLabel('资金账户名称').fill('V10备用资金');
@@ -281,7 +285,11 @@ test('V10: 空库纯前端建项目、授权、过账与移动端脱敏', { time
   await site.getByLabel('原话证据').fill('买手套20副每副6元');
   await click(site, '从文字提取候选');
   await site.waitForFunction(() => document.querySelector('[aria-label="成本"]')?.value === '120.00');
-  await click(site, '同成本');
+  await click(site, '结算同成本');
+  await site.waitForFunction(() => document.querySelector('[aria-label="结算参考"]')?.value === '120.00');
+  assert.notEqual(await site.getByLabel('本次实付').inputValue(), '120.00');
+  await site.getByLabel('本次实付').fill('120.00');
+  await site.getByLabel('本次实付').blur();
   await site.waitForFunction(() => document.querySelector('[aria-label="本次实付"]')?.value === '120.00');
   await click(site, '仅保存草稿');
   await site.getByTestId('v2-draft-status').waitFor();

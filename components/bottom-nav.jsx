@@ -1,54 +1,50 @@
 "use client";
-// 工作台、快速记账和个人页共用固定导航。
-// 项目从 localStorage『jz-project』读取，并监听首页写入的 change 事件，保证链接带项目。
-import { usePathname, useSearchParams } from "next/navigation";
-import { useEffect, useState } from "react";
+// 个人页显示登录身份，工作台按各项目的实际授权展示业务权限。
+import { useSession, api } from "@/components/shared.jsx";
+import { clearOfflineForUser } from "@/lib/v2-outbox.mjs";
 
-export default function BottomNav() {
-  const pathname = usePathname();
-  const sp = useSearchParams();
-  const urlPid = sp.get("project") || "";
-  const [pid, setPid] = useState("");
-  useEffect(() => {
-    // m21307 §8：URL 参数只代表「这次进来时」的项目；用户在页内切项目会广播 jz-project 并写
-    // localStorage，此时以 localStorage 为准，否则底栏会停在旧项目（工单问题①根因）。
-    const read = (fromBroadcast) => {
-      let saved = "";
-      try { saved = localStorage.getItem("jz-project") || ""; } catch {}
-      setPid(fromBroadcast ? (saved || urlPid) : (urlPid || saved));
-    };
-    read(false);
-    if (typeof window !== "undefined") {
-      const onSwitch = () => read(true);
-      window.addEventListener("jz-project", onSwitch);
-      return () => window.removeEventListener("jz-project", onSwitch);
-    }
-  }, [pathname, urlPid]);
-  const q = pid ? `?project=${pid}` : "";
-  const items = [
-    { href: `/v2${q}`, label: "工作台", ic: "▤", match: ["/v2"] },
-    { href: `/v2${q}#screen-2`, label: "记账", ic: "+", match: [], quick: true },
-    { href: "/me", label: "我的", ic: "👤", match: ["/me"] },
-  ];
+const ROLE_LABEL = { admin: "主管理", owner: "老板", material: "材料员", field: "施工员", finance: "财务" };
+const ROLE_DESC = {
+  admin: "可管理项目、资金账户、用户与项目授权，也可录单及审批。",
+  owner: "在授权为老板的项目内，可录单、查账、审批普通草稿与调整单。",
+  material: "在获授权项目内工作。录入、查账范围以项目角色为准。",
+  field: "在获授权项目内工作。现场角色可采购，员工角色可录本人报销。",
+  finance: "在授权为财务的项目内可查账、审批他人普通草稿及登记调整单。",
+};
+
+export function Me() {
+  const { user, loaded, refresh } = useSession();
+  if (!loaded) return <div className="wrap"><p className="muted">加载中…</p></div>;
+  if (!user) { if (typeof window !== "undefined") window.location.href = "/"; return null; }
+  async function out() {
+    await api("/api/me", { method: "POST" });
+    await clearOfflineForUser(user.id);
+    await refresh();
+    window.location.href = "/";
+  }
   return (
-    <nav className="bottomnav" aria-label="底部导航" data-testid="bottomnav">
-      {items.map((it) => {
-        const active = it.match.some((m) => pathname === m || pathname?.startsWith(m));
-        return (
-          <a key={it.label} href={it.href} className={active ? "active" : ""} aria-current={active ? "page" : undefined}
-            aria-label={it.quick ? it.label : undefined}
-            onClick={it.quick ? (event) => {
-              if (pathname !== "/v2" || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-              event.preventDefault();
-              window.history.replaceState(window.history.state, "", it.href);
-              window.dispatchEvent(new Event("v2-draft-nav"));
-              window.scrollTo(0, 0);
-            } : undefined}>
-            <span className={it.quick ? "shark-fab" : "ic"} aria-hidden="true">{it.ic}</span>
-            <span className={it.quick ? "shark-dock-label" : undefined}>{it.label}</span>
-          </a>
-        );
-      })}
-    </nav>
+    <>
+
+      <div className="wrap">
+        <div className="panel">
+          <h2>{user.displayName}</h2>
+          <p><span className="tag">{ROLE_LABEL[user.role] || user.role}</span><span className="muted">{user.loginSubject}</span></p>
+          <p className="hint">{ROLE_DESC[user.role] || ""}</p>
+          <button className="ghost" data-testid="logout" onClick={out}>退出登录</button>
+        </div>
+      </div>
+    </>
   );
+}
+
+
+export default function BottomNav({ screen, onSelect }) {
+  const active = screen === '4' ? '3' : screen === 'admin' ? 'me' : screen;
+  return <nav className="bottomnav" aria-label="底部导航" data-testid="bottomnav">
+    {[['5','查账'], ['2','记账 +'], ['3','待办'], ['me','我的']].map(([key, label]) =>
+      <button type="button" key={key} className={key === active ? 'active' : ''}
+        aria-current={key === active ? 'page' : undefined} onClick={() => onSelect(key)}>
+        {key === '2' ? <span className="record-circle">{label}</span> : label}
+      </button>)}
+  </nav>;
 }

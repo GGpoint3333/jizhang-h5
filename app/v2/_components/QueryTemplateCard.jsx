@@ -33,6 +33,7 @@ export default function QueryTemplateCard(props) {
     </details>}
     {r.status === 'confirmRequired' ? <QueryConfirmBar {...props} /> : r.status !== 'ok' ?
       <p>{r.question || r.message || '当前条件下未查到相关记录'}</p> : <>
+        {r.sizeCoverage && <p role="status">仅查到 {r.sizeCoverage.found.join('、')} 型记录，{r.sizeCoverage.missing.join('、')} 型无记录</p>}
         {financial && r.itemTotals && <p>所列 {r.rows.length} 条 · <Totals data={r.itemTotals} /></p>}
         {financial && r.cashChangeCent != null && <p>所列 {r.rows.length} 条 · 现金净变动 {amount(r.cashChangeCent)}</p>}
         {financial && r.matchedLots && <>

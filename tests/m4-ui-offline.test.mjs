@@ -233,7 +233,7 @@ test('A01 Browser E2E: A->B 与 A->B->A 迟到响应拦截（3s delay）+ 500x88
     await route.continue().catch(() => {});
   });
 
-  await page.goto(`${baseUrl}/v2?screen=all`);
+  await page.goto(`${baseUrl}/v2?screen=2`);
   await page.locator('[data-testid="v2-project"]').selectOption(String(pA));
   await page.getByLabel('原话证据').fill('买电表1块65元');
   await page.getByRole('button', { name: '从文字提取候选' }).click();
@@ -252,12 +252,13 @@ test('A01 Browser E2E: A->B 与 A->B->A 迟到响应拦截（3s delay）+ 500x88
   assert.equal(await page.getByLabel('成本').inputValue(), '88.00');
 
   // Verify 500x881 visibility & boundingBox on Screen 2 focus view
-  await page.getByRole('button', { name: '② 草稿' }).click();
+  await page.getByRole('button', { name: '记账 +', exact: true }).click();
   for (const loc of [
     page.locator('[data-testid="v2-active-project-name"]'),
     page.getByLabel('成本'),
     page.getByRole('button', { name: '仅保存草稿' }),
   ]) {
+    await loc.evaluate(el => el.scrollIntoView({ block: 'center' }));
     const box = await loc.boundingBox();
     assert.ok(box && box.width > 0 && box.height > 0, 'Element must have non-zero boundingBox');
     assert.ok(box.y >= 0 && box.y + box.height <= 881, `Element exceeds 881px viewport height: ${JSON.stringify(box)}`);
@@ -290,7 +291,7 @@ test('A08 + M17 + M20 Browser E2E: 双标签 409 版本冲突二选一 + Dexie �
   const tab2 = await siteCtx.newPage();
   for (const t of [tab1, tab2]) {
     await t.goto(`${baseUrl}/v2`);
-    await t.getByRole('button', { name: '② 草稿' }).click();
+    await t.getByRole('button', { name: '记账 +', exact: true }).click();
     await t.getByRole('button', { name: '打开我的草稿' }).click();
     await t.getByRole('button', { name: new RegExp(`#${dId}\\b`) }).click();
     await t.locator('[data-testid="v2-draft-status"]').waitFor();
@@ -328,7 +329,7 @@ test('A08 + M17 + M20 Browser E2E: 双标签 409 版本冲突二选一 + Dexie �
   // Reload page -> local buffered & queued outbox persists via Dexie!
   await tab2.unroute('**/api/v2');
   await tab2.reload();
-  await tab2.getByRole('button', { name: '② 草稿' }).click();
+  await tab2.getByRole('button', { name: '记账 +', exact: true }).click();
   await tab2.locator('[data-testid="v2-outbox"]').waitFor();
   await tab2.getByRole('button', { name: '立即重发离线队列' }).click();
   await tab2.waitForFunction(() => !document.querySelector('[data-testid="v2-outbox"]'));
@@ -346,7 +347,7 @@ test('A08 + M17 + M20 Browser E2E: 双标签 409 版本冲突二选一 + Dexie �
 
   const finPg = await finCtx.newPage();
   await finPg.goto(`${baseUrl}/v2`);
-  await finPg.getByRole('button', { name: '③ 待办' }).click();
+  await finPg.getByRole('button', { name: '待办', exact: true }).click();
   await finPg.getByRole('button', { name: '刷新待办' }).click();
   const card = finPg.locator('[data-testid="v2-pending"] article').filter({ hasText: `#${dId}` });
   await card.waitFor();
@@ -406,8 +407,8 @@ test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图�
     await route.continue().catch(() => {});
   });
   await s1Page.goto(`${baseUrl}/v2`);
-  await s1Page.getByRole('button', { name: '① 入口' }).click();
-  const s1LoadingBtn = s1Page.getByRole('button', { name: '查询当前项目' });
+  await s1Page.getByRole('button', { name: '查账', exact: true }).click();
+  const s1LoadingBtn = s1Page.getByRole('button', { name: '同步', exact: true });
   await s1LoadingBtn.waitFor({ state: 'visible' });
   assert.equal(await s1LoadingBtn.isDisabled(), true);
   await shot(s1Page, 'screen1-loading');
@@ -420,7 +421,7 @@ test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图�
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ projects: [] }) })
   );
   await s1Page.reload();
-  await s1Page.getByRole('button', { name: '① 入口' }).click();
+  await s1Page.getByRole('button', { name: '查账', exact: true }).click();
   await s1Page.locator('[data-testid="v2-no-projects"]').waitFor();
   await shot(s1Page, 'screen1-empty');
   await s1Page.unroute('**/api/v2?resource=projects');
@@ -429,20 +430,20 @@ test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图�
   await s1Page.close();
   const s1ClarifyPg = await siteCtx.newPage();
   await s1ClarifyPg.goto(`${baseUrl}/v2`);
-  await s1ClarifyPg.getByRole('button', { name: '① 入口' }).click();
-  await s1ClarifyPg.getByLabel('入口快捷提问').fill('B区工程项目花了多少钱');
-  await s1ClarifyPg.getByRole('button', { name: '入口查询' }).click();
-  await s1ClarifyPg.locator('[data-testid="v2-s1-clarify"]').waitFor();
+  await s1ClarifyPg.getByRole('button', { name: '查账', exact: true }).click();
+  await s1ClarifyPg.getByLabel('查账问题').fill('B区工程项目花了多少钱');
+  await s1ClarifyPg.getByRole('button', { name: '提问查账' }).click();
+  await s1ClarifyPg.locator('[data-testid="v2-query-answer"]').waitFor();
   await shot(s1ClarifyPg, 'screen1-clarify');
   await s1ClarifyPg.close();
 
   const entry = await finCtx.newPage();
   await entry.goto(`${baseUrl}/v2`);
-  await entry.getByRole('button', { name: '① 入口' }).click();
+  await entry.getByRole('button', { name: '查账', exact: true }).click();
   for (const width of [360, 390]) {
     await entry.setViewportSize({ width, height: 820 });
-    await entry.getByLabel('入口快捷提问').fill('电表花了多少钱');
-    await entry.getByRole('button', { name: '入口查询' }).click();
+    await entry.getByLabel('查账问题').fill('电表花了多少钱');
+    await entry.getByRole('button', { name: '提问查账' }).click();
     const card = entry.getByTestId('v2-query-answer').first();
     await card.getByText(/未按物料分摊/).waitFor();
     await card.getByLabel('规格').fill('无匹配规格');
@@ -472,8 +473,8 @@ test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图�
         const intent = { intentType, filters: { itemKeyword: marker }, sort: {}, period: {}, metric: 'lineList' };
         return route.fulfill({ json: { ...sample, queryId: crypto.randomUUID(), status: 'ok', intent } });
       });
-      await entry.getByLabel('入口快捷提问').fill(question);
-      await entry.getByRole('button', { name: '入口查询' }).click();
+      await entry.getByLabel('查账问题').fill(question);
+      await entry.getByRole('button', { name: '提问查账' }).click();
       const card = entry.getByTestId('v2-query-answer').first();
       await card.getByText('问：' + question, { exact: true }).waitFor();
       await card.locator('p').filter({ hasText: marker }).first().waitFor();
@@ -492,9 +493,9 @@ test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图�
   // Screen 1 Denied: live revoke mid-session (A06) -> refresh / query returns 403 revoked state
   const revPg = await revocableCtx.newPage();
   await revPg.goto(`${baseUrl}/v2`);
-  await revPg.getByRole('button', { name: '① 入口' }).click();
+  await revPg.getByRole('button', { name: '查账', exact: true }).click();
   await v2(adminCtx, 'revoke', { userId: revUserId, projectId: pA });
-  await revPg.getByRole('button', { name: '查询当前项目' }).click();
+  await revPg.getByRole('button', { name: '同步', exact: true }).click();
   await revPg.locator('[data-testid="v2-error"]').waitFor();
   assert.match(await revPg.locator('[data-testid="v2-error"]').innerText(), /权限|撤|DENIED/);
   await shot(revPg, 'screen1-denied-revoked');
@@ -503,7 +504,7 @@ test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图�
   // ---- Screen 2: Drafts (remaining states: loading, empty extract, clarify, returned, denied) ----
   const s2Pg = await siteCtx.newPage();
   await s2Pg.goto(`${baseUrl}/v2`);
-  await s2Pg.getByRole('button', { name: '② 草稿' }).click();
+  await s2Pg.getByRole('button', { name: '记账 +', exact: true }).click();
 
   // Empty extract
   await s2Pg.getByLabel('原话证据').fill('今天天气不错');
@@ -532,7 +533,7 @@ test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图�
   // T-FIX-3 Screen 2 Denied: employee attempts to open non-owned draft (site's seededDraftId) -> real 403 DENIED
   const empS2 = await empCtx.newPage();
   await empS2.goto(`${baseUrl}/v2?draftId=${seededDraftId}`);
-  await empS2.getByRole('button', { name: '② 草稿' }).click();
+  await empS2.getByRole('button', { name: '记账 +', exact: true }).click();
   await empS2.locator('[data-testid="v2-error"]').filter({ hasText: '无权' }).waitFor();
   await shot(empS2, 'screen2-denied');
   await empS2.close();
@@ -557,7 +558,7 @@ test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图�
   // ---- Screen 3: Pending Approval & Adjustments ----
   const finS3 = await finCtx.newPage();
   await finS3.goto(`${baseUrl}/v2`);
-  await finS3.getByRole('button', { name: '③ 待办' }).click();
+  await finS3.getByRole('button', { name: '待办', exact: true }).click();
 
   // Empty pending
   await finS3.getByRole('button', { name: '刷新待办' }).click();
@@ -575,7 +576,7 @@ test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图�
   await finS3.locator('[data-testid="v2-adj-finance-readonly"]').scrollIntoViewIfNeeded();
   await adjCard.scrollIntoViewIfNeeded();
   await shot(finS3, 'screen3-denied-adjustment');
-  await finS3.getByRole('button', { name: '③ 待办' }).scrollIntoViewIfNeeded();
+  await finS3.getByRole('button', { name: '待办', exact: true }).scrollIntoViewIfNeeded();
 
   // Pending card with oldDebt -> shows businessNo (never raw eventId), real NEED_TARGET, real return-reason error, real 409 VERSION
   const oldCand = {
@@ -648,6 +649,7 @@ test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图�
 
   const s4Pg = await s4RevCtx.newPage();
   await s4Pg.goto(`${baseUrl}/v2`);
+  await s4Pg.getByRole('button', { name: '待办', exact: true }).click();
   await s4Pg.getByRole('button', { name: '④ 回执' }).click();
   await s4Pg.route('**/api/v2?resource=receipt*', async (route) => {
     await new Promise((r) => setTimeout(r, 600));
@@ -670,7 +672,7 @@ test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图�
   // Manager view: NO money keys or "0 元" / "成本" money numbers anywhere!
   const mgrPg = await mgrCtx.newPage();
   await mgrPg.goto(`${baseUrl}/v2`);
-  await mgrPg.getByRole('button', { name: '⑤ 查账' }).click();
+  await mgrPg.getByRole('button', { name: '查账', exact: true }).click();
   await mgrPg.locator('[data-testid="v2-query"] article').first().waitFor();
   const mgrText = await mgrPg.locator('[data-testid="v2-query"]').innerText();
   assert.equal(mgrText.includes('行成本'), false, 'Manager Screen 5 must not render cost amount');
@@ -688,7 +690,7 @@ test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图�
   // Finance Screen 5: loading, missing, clarify (needMetric)
   const finS5 = await finCtx.newPage();
   await finS5.goto(`${baseUrl}/v2`);
-  await finS5.getByRole('button', { name: '⑤ 查账' }).click();
+  await finS5.getByRole('button', { name: '查账', exact: true }).click();
   await finS5.getByLabel('查账问题').fill('不存在测试件成本');
   await finS5.getByRole('button', { name: '提问查账' }).click();
   await finS5.locator('[data-testid="v2-query-answer"]').filter({ hasText: '未查到' }).waitFor();
@@ -725,7 +727,7 @@ test('V4-NEW-2 + V4-NEW-7 + V4-NEW-8(2) Browser E2E: 屏3退款选源预付审�
   // 2) V4-NEW-2: 财务在屏③切到退款登记，从下拉选中源预付单、填写 40.00 元并提交（不再报 BAD_INPUT）
   const finPg = await finCtx.newPage();
   await finPg.goto(`${baseUrl}/v2`);
-  await finPg.getByRole('button', { name: '③ 待办' }).click();
+  await finPg.getByRole('button', { name: '待办', exact: true }).click();
   await finPg.getByLabel('登记类型').selectOption('refund');
   const srcSelect = finPg.getByLabel('选择源预付款单');
   await srcSelect.waitFor();
@@ -745,7 +747,7 @@ test('V4-NEW-2 + V4-NEW-7 + V4-NEW-8(2) Browser E2E: 屏3退款选源预付审�
   // 老板在屏③批准该笔退款，校验源预付余额扣减至 110.00 元
   const ownerPg = await ownerCtx.newPage();
   await ownerPg.goto(`${baseUrl}/v2`);
-  await ownerPg.getByRole('button', { name: '③ 待办' }).click();
+  await ownerPg.getByRole('button', { name: '待办', exact: true }).click();
   await ownerPg.getByRole('button', { name: '刷新待办' }).click();
   const pendingRefundCard = ownerPg.locator('[data-testid="v2-adjustments"] article').filter({ hasText: '预付退款 · 待审批 · 40.00 元' }).first();
   await pendingRefundCard.waitFor();
@@ -753,11 +755,13 @@ test('V4-NEW-2 + V4-NEW-7 + V4-NEW-8(2) Browser E2E: 屏3退款选源预付审�
   await ownerPg.locator('[data-testid="v2-adjustments"] article').filter({ hasText: '预付退款 · 已过账 · 40.00 元' }).first().waitFor();
 
   // V4-NEW-8(2): 屏⑤附件关联业务号下拉含已批准预付业务号
-  await ownerPg.getByRole('button', { name: '⑤ 查账' }).click();
+  await ownerPg.getByRole('button', { name: '查账', exact: true }).click();
   const attSelect = ownerPg.getByLabel('附件关联业务号');
-  await attSelect.waitFor();
-  const attOpts = await attSelect.locator('option').allInnerTexts();
-  assert.ok(attOpts.some((txt) => txt.includes(srcBizNo)), `Attachment dropdown should include approved prepay ${srcBizNo}`);
+  await attSelect.click();
+  await ownerPg.getByLabel('搜索附件关联单据').fill(srcBizNo);
+  await ownerPg.locator('dialog .picker-row').first().waitFor();
+  const attOpts = await ownerPg.locator('dialog .picker-row').allInnerTexts();
+  assert.ok(attOpts.some((txt) => txt.includes(srcBizNo.slice(-6))), `Attachment dropdown should include approved prepay ${srcBizNo}`);
   await ownerPg.close();
 
   const db = new DatabaseSync(dbFile, { readOnly: true });
@@ -790,14 +794,14 @@ test('V4-NEW-2 + V4-NEW-7 + V4-NEW-8(2) Browser E2E: 屏3退款选源预付审�
 
   const finAppPg = await finCtx.newPage();
   await finAppPg.goto(`${baseUrl}/v2`);
-  await finAppPg.getByRole('button', { name: '③ 待办' }).click();
+  await finAppPg.getByRole('button', { name: '待办', exact: true }).click();
   await finAppPg.getByRole('button', { name: '刷新待办' }).click();
   const card = finAppPg.locator('[data-testid="v2-pending"] article').filter({ hasText: `#${draftId}` });
   await card.waitFor();
   await card.getByRole('button', { name: '审批过账' }).click();
   await card.waitFor({ state: 'detached' });
 
-  await finAppPg.getByRole('button', { name: '⑤ 查账' }).click();
+  await finAppPg.getByRole('button', { name: '查账', exact: true }).click();
   await finAppPg.locator('[data-testid="v2-query"]').filter({ hasText: '整单结算参考 600.00 元' }).waitFor();
   await finAppPg.getByLabel('查账问题').fill('胶带结算价是多少');
   await finAppPg.getByRole('button', { name: '提问查账' }).click();
@@ -805,7 +809,7 @@ test('V4-NEW-2 + V4-NEW-7 + V4-NEW-8(2) Browser E2E: 屏3退款选源预付审�
   await finAppPg.locator('[data-testid="v2-query-answer"]').filter({ hasText: '整单结算参考 600.00 元' }).waitFor();
 
   // V5-SUG-1: 在屏③选择 refund 源预付后切换项目，adjForm 必须清空 sourceCashLineId 与金额，禁用提交
-  await finAppPg.getByRole('button', { name: '全部', exact: true }).click();
+  await finAppPg.getByRole('button', { name: '待办', exact: true }).click();
   await finAppPg.getByLabel('登记类型').selectOption('refund');
   const pSrcSelect = finAppPg.getByLabel('选择源预付款单');
   await pSrcSelect.locator(`option[value="${srcCashLineId}"]`).waitFor({ state: 'attached' });

@@ -41,7 +41,7 @@ export default function ModelConfigPanel() {
   const load = async () => {
     setBusy(true);
     setNotice('');
-    try { accept(await api('/api/v2?resource=modelConfig')); }
+    try { accept(await api('/api/v2?resource=modelConfig')); setNotice('已更新 · ' + new Date().toLocaleTimeString('zh-CN')); }
     catch (error) { report(error); }
     finally { setBusy(false); }
   };
@@ -90,7 +90,7 @@ export default function ModelConfigPanel() {
   return <details className="shark-card" data-testid="v2-model-config">
     <summary>大模型配置</summary>
     {notice && <p role="status">{notice}</p>}
-    <button type="button" disabled={busy} onClick={load}>重新加载模型配置</button>
+    <button type="button" disabled={busy} onClick={load}>{busy ? '刷新中…' : '重新加载模型配置'}</button>
     {form && <form onSubmit={save} autoComplete="off">
       <fieldset disabled={busy}>
         <label className="field">供应商协议
@@ -119,7 +119,7 @@ export default function ModelConfigPanel() {
         <label><input type="checkbox" checked={form.enabled} onChange={(e) => setField('enabled', e.target.checked)} /> 启用模型配置</label>
         <div className="row">
           <button type="submit">保存模型配置</button>
-          <button type="button" disabled={!config.hasKey || dirty} onClick={test}>测试连接</button>
+          <button type="button" data-reason="请先配置密钥并保存修改" disabled={!config.hasKey || dirty} onClick={test}>测试连接</button>
         </div>
       </fieldset>
     </form>}

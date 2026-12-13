@@ -124,7 +124,7 @@ export default function AdminPanel({ userId, projects, projectId, refreshProject
             <option value="">请选择账户</option>
             {data.accounts.map((account) => <option key={account.id} value={account.id}>{account.name}（{account.code}）</option>)}
           </select></Field>
-          <button disabled={busy || !projects.length || !data.accounts.length}>绑定资金账户</button>
+          <button data-reason="请先创建项目和资金账户" disabled={busy || !projects.length || !data.accounts.length}>绑定资金账户</button>
         </form>
       </section>
       <section className="panel">
@@ -148,7 +148,7 @@ export default function AdminPanel({ userId, projects, projectId, refreshProject
             <option value="">请选择用户</option>{userOptions}
           </select></Field>
           <Field label="新密码"><input name="password" type="password" autoComplete="new-password" required minLength={8} maxLength={128} /></Field>
-          <button disabled={busy || !userOptions.length}>重置密码</button>
+          <button data-reason="请确认已创建用户及所需项目" disabled={busy || !userOptions.length}>重置密码</button>
         </form>
       </section>
       <section className="panel">
@@ -161,7 +161,7 @@ export default function AdminPanel({ userId, projects, projectId, refreshProject
             <option value="">请选择项目</option>{projectOptions}
           </select></Field>
           <Field label="项目角色"><select name="role" defaultValue="site"><Options entries={projectRoles} /></select></Field>
-          <button disabled={busy || !userOptions.length || !projects.length}>保存项目授权</button>
+          <button data-reason="请确认已创建用户及所需项目" disabled={busy || !userOptions.length || !projects.length}>保存项目授权</button>
         </form>
         {data.grants.map((grant) => {
           const projectName = projects.find((project) => project.id === grant.projectId)?.name || `项目 #${grant.projectId}`;

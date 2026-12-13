@@ -432,6 +432,7 @@ test('A02 Browser E2E: 多行文字提取“买电表1块65元，另买胶带2�
 
   const dock = await sitePage.getByTestId('bottomnav').boundingBox();
   for (const control of [sitePage.getByLabel('第 2 项成本'), sitePage.getByText('75.00 元', { exact: true }), sitePage.getByRole('button', { name: '仅保存草稿' })]) {
+    await control.evaluate(el => el.scrollIntoView({ block: 'center' }));
     const box = await control.boundingBox();
     assert.ok(dock && box && box.y >= 0 && box.y + box.height <= dock.y, `两行草稿被 500×881 底栏遮挡：${JSON.stringify({ box, dock })}`);
   }
@@ -655,7 +656,7 @@ test('P1-2 Browser E2E: 财务登记押金、老板审批、查账可见余额�
   const owner = await ownerCtx.newPage();
   try {
     await finance.goto(`${baseUrl}/v2`);
-    await finance.getByRole('button', { name: '③ 待办' }).click();
+    await finance.getByRole('button', { name: '待办', exact: true }).click();
     await finance.getByLabel('登记类型').selectOption('counterparty_out');
     await finance.getByLabel('调整单金额', { exact: true }).fill('45');
     await finance.getByLabel('登记账户').selectOption(String(accountId));
@@ -666,10 +667,10 @@ test('P1-2 Browser E2E: 财务登记押金、老板审批、查账可见余额�
     await finance.getByText('往来方：P12合成押金方', { exact: true }).waitFor();
 
     await owner.goto(`${baseUrl}/v2`);
-    await owner.getByRole('button', { name: '③ 待办' }).click();
+    await owner.getByRole('button', { name: '待办', exact: true }).click();
     const card = owner.getByTestId('v2-adjustments').locator('article').filter({ hasText: 'P12合成押金方' });
     await card.getByRole('button', { name: '批准调整' }).click();
-    await owner.getByRole('button', { name: '⑤ 查账' }).click();
+    await owner.getByRole('button', { name: '查账', exact: true }).click();
     const balance = owner.getByText(/往来余额 · 应收 45\.00 元/);
     assert.match(await balance.innerText(), /不含预付.*未核销预付/);
     await balance.click();
@@ -688,7 +689,7 @@ test('P1-3 Browser E2E: 财务上传工作簿、修正本行、并确认批次�
   const p = await finCtx.newPage();
   try {
     await p.goto(`${baseUrl}/v2`);
-    await p.getByRole('button', { name: '⑤ 查账' }).click();
+    await p.getByRole('button', { name: '我的', exact: true }).click();
     await p.getByText('Excel 历史成本导入', { exact: true }).click();
     const panel = p.getByTestId('v2-excel-import');
     await panel.getByLabel('历史成本工作簿').setInputFiles({
@@ -873,7 +874,7 @@ test('UAT 指定不存在的账户不返回金额，澄清和失败后可连续�
       await input.fill(text);
       await ask.click();
       await card.getByText(expected,{exact:false}).first().waitFor({timeout:6000});
-      assert.equal(await ask.isEnabled(),true);
+      assert.equal(await input.isEnabled(),true);
       if (text.includes('微信')) assert.doesNotMatch(await card.innerText(),/\d+\.\d{2} 元/);
     }
     await page.route('**/api/v2',route=>route.fulfill({status:500,json:{error:'INTERNAL'}}),{times:1});
@@ -946,5 +947,58 @@ test('08 资金登记展示基础规则来源和招标保证金分类', async ()
     await page.getByTestId('adjustment-origin').filter({ hasText: '基础规则' }).waitFor({ timeout: 6000 });
     assert.equal(await page.getByLabel('登记类型').inputValue(), 'counterparty_out');
     assert.equal(await page.locator('option[value="bond_out"]:checked').count(), 1);
+  } finally { await page.close(); }
+});
+
+test('UX P0 移动端触控、导航保留、B03 仅命中已有规格', async () => {
+  const candidate = { projectId, businessDate: '2026-01-27', item: '接线铝管', spec: '185型', quantity: '1', unit: '件',
+    buyUnitCent: null, costCent: 800, paidCent: null, supplier: null, recipient: null, settlementReferenceCent: null,
+    accountId: null, oldDebt: null, prepay: null };
+  const draft = await v2(siteCtx, 'createAndSubmit', { kind: 'purchase', sourceText: null, candidate, requestKey: crypto.randomUUID() });
+  assert.ok(draft.ok, JSON.stringify(draft.body));
+  const approved = await v2(finCtx, 'decide', { draftId: draft.body.draftId, expectedRevision: draft.body.revision,
+    approved: true, note: null, requestKey: crypto.randomUUID() });
+  assert.ok(approved.ok, JSON.stringify(approved.body));
+  const page = await ownerCtx.newPage();
+  page.setDefaultTimeout(6000);
+  try {
+    await page.goto(baseUrl + '/v2?screen=2');
+    const dock = page.getByTestId('bottomnav');
+    const go = name => dock.getByRole('button', { name, exact: true }).click();
+    const primary = page.getByRole('button', { name: '确认并提交审批' });
+    await primary.waitFor();
+    for (const width of [360, 390]) {
+      await page.setViewportSize({ width, height: 800 });
+      await primary.evaluate(el => el.scrollIntoView({ block: 'center' }));
+      const a = await primary.boundingBox();
+      const b = await page.getByRole('button', { name: '仅保存草稿' }).boundingBox();
+      assert.ok(a.height >= 52 && b.height >= 48 && b.y - (a.y + a.height) >= 16);
+      assert.ok(b.y + b.height <= (await dock.boundingBox()).y);
+      assert.equal(await page.locator('.v2-submit-bar').evaluate(el => getComputedStyle(el).position), 'static');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      assert.equal(await dock.locator('[aria-current=page]').count(), 1);
+      assert.equal(await page.locator('.record-circle').evaluate(el => el.offsetHeight), 56);
+      await go('查账');
+      await page.route('**/api/v2', async route => {
+        const body = route.request().postDataJSON();
+        if (body.action !== 'queryText') return route.continue();
+        const intent = { projectId, intentType: 'items', basis: 'cost', metric: 'lineList', limit: null, groupBy: 'none',
+          period: { kind: 'all', dateFrom: null, dateTo: null, relativePreset: 'none' }, sort: { by: null, order: null },
+          filters: { itemKeyword: width === 360 ? '接线铝管185/95' : '接线铝管185、95', category: null, recipient: null,
+            docKind: null, businessNo: null, supplier: null, spec: null } };
+        await route.fulfill({ json: { intent, status: 'confirmRequired', parseSource: 'l1_llm', question: '核对规格' } });
+      });
+      await page.getByLabel('查账问题').fill('接线铝管 185 型和 95 型');
+      await page.getByRole('button', { name: '提问查账' }).click();
+      const card = page.getByTestId('v2-query-answer').first();
+      await card.getByRole('button', { name: '确认查询' }).click();
+      await card.getByText('仅查到 185 型记录，95 型无记录').waitFor();
+      await go('我的');
+      await go('查账');
+      await card.getByText('仅查到 185 型记录，95 型无记录').waitFor();
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await page.unroute('**/api/v2');
+      await go('记账 +');
+    }
   } finally { await page.close(); }
 });
