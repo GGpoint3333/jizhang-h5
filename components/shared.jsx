@@ -65,14 +65,11 @@ export function fmtCent(n) {
 
 export function TopBar({ title, right }) {
   const { user } = useSession();
-  const pathname = usePathname();
-  const onHome = pathname === "/" || pathname === "/v2";
   return (
     <div className="topbar">
-      {!onHome && <a href="/v2" className="home-link" aria-label="返回主页" data-testid="topbar-home">🏠 主页</a>}
       <span className="title">{title || "工程记账"}</span>
       {right}
-      {user && <a href="/me">{user.displayName}</a>}
+      {user && <span className="identity">{user.displayName}</span>}
     </div>
   );
 }

@@ -145,7 +145,7 @@ export default function ExcelImportPanel({ projectId, categories, onCommitted })
         <button type="button" disabled={busy} onClick={() => setRow(null)}>取消编辑</button>
       </form>}
       {batch.status === 'preview' && <div className="row">
-        <button type="button" disabled={busy || blocked || !!row} onClick={() => finish('commitImport')}>整批入账</button>
+        <button type="button" data-reason="请先修正错误并确认警告" disabled={busy || blocked || !!row} onClick={() => finish('commitImport')}>整批入账</button>
         <button type="button" disabled={busy} onClick={() => finish('rollbackImport')}>作废预览</button>
       </div>}
     </>}

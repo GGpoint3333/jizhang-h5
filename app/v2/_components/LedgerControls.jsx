@@ -5,7 +5,7 @@ import { Amount } from './LedgerTimeline';
 
 export const ledgerKinds = { purchase: '采购', reimbursement: '报销', income: '项目收款', refund: '预付退款', prepay: '预付登记', standalone_payment: '独立付款', counterparty_out: '往来支出', counterparty_return: '往来退回', agent_repay: '偿还代付款' };
 
-export function LedgerFilters({ canSort, categories = [], onApply }) {
+export function LedgerFilters({ values = {}, canSort, categories = [], onApply }) {
   const apply = (event) => {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
@@ -23,16 +23,16 @@ export function LedgerFilters({ canSort, categories = [], onApply }) {
     <details className="shark-card v2-ledger-filters">
       <summary>筛选与排序</summary>
       <form onSubmit={apply}>
-        <label className="field"><span>关键词</span><input name="keyword" placeholder="品名、业务号、说明、往来方" maxLength={100} /></label>
+        <label className="field"><span>关键词</span><input name="keyword" defaultValue={values.keyword || ''} placeholder="品名、业务号、说明、往来方" maxLength={100} /></label>
         <div className="shark-grid">
-          <label className="field"><span>记账大类</span><select name="categoryName">
+          <label className="field"><span>记账大类</span><select name="categoryName" defaultValue={values.categoryName || ''}>
             <option value="">全部</option>
             {categories.map((name) => <option key={name} value={name}>{name}</option>)}
           </select></label>
-          <label className="field"><span>规格</span><input name="spec" maxLength={100} /></label>
-          <label className="field"><span>起始日期</span><input name="dateFrom" type="date" /></label>
-          <label className="field"><span>结束日期</span><input name="dateTo" type="date" /></label>
-          <label className="field"><span>业务类型筛选</span><select name="kind">
+          <label className="field"><span>规格</span><input name="spec" defaultValue={values.spec || ''} maxLength={100} /></label>
+          <label className="field"><span>起始日期</span><input name="dateFrom" defaultValue={values.dateFrom || ''} type="date" /></label>
+          <label className="field"><span>结束日期</span><input name="dateTo" defaultValue={values.dateTo || ''} type="date" /></label>
+          <label className="field"><span>业务类型筛选</span><select name="kind" defaultValue={values.kind || ''}>
             <option value="">全部</option>
             {Object.entries(ledgerKinds).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </select></label>

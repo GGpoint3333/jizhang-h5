@@ -543,3 +543,50 @@ button.danger:hover:not(:disabled) { background: #FEE2E2; }
 @media (max-height: 480px) {
   .v2-submit-bar { position: static; }
 }
+
+/* 大触控区与底部安全区 */
+html { scroll-padding-block: 68px 104px; }
+body { font-size: 16px; color: #243447; }
+body :is(button, input, select, textarea, summary, a) { min-height: 48px !important; max-width: 100%; box-sizing: border-box; }
+body :is(input, select, textarea) { font-size: 16px !important; min-width: 0; }
+body :is(button, a, p, label, summary, li, td, th) { font-size: max(15px, 1em) !important; overflow-wrap: anywhere; }
+body :is(small, .muted, .hint, .shark-narrow, .shark-bizno-pill, .shark-spec-pill, .tag, .shark-summary-cell .k, .shark-role-pill) { font-size: 14px !important; }
+body :is(.muted, .hint, .shark-narrow, .shark-bizno-pill, .shark-spec-pill, .shark-state-unknown, .refresh-control small) { color: #374151; }
+body a, body label:has(input[type=checkbox]) { display: inline-flex; align-items: center; min-height: 48px; }
+body label:has(input[type=checkbox]) { display: flex; width: 100%; gap: 8px; }
+body input[type=checkbox] { width: 24px !important; height: 24px !important; min-height: 24px !important; flex: none; }
+body summary, .draft-chip, .picker-row { padding: 12px; background: #f1f5f9; border: 1px solid #94a3b8; border-radius: 10px; color: #183e68; cursor: pointer; }
+body summary { display: list-item; list-style: disclosure-closed inside; }
+details[open] > summary { list-style-type: disclosure-open; }
+body button:disabled { opacity: 1; color: #374151; background: #e5e7eb; }
+body button:disabled::after { display: block; font-size: 14px; font-weight: normal; white-space: normal; content: "请等待操作完成" / ""; }
+body button[data-reason]:disabled::after { content: attr(data-reason) / ""; }
+body .topbar { background: #123e70; position: sticky; top: 0; z-index: 15; color: white; }
+.identity { max-width: 45%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+body .shark-shell, body .wrap { padding-bottom: calc(104px + env(safe-area-inset-bottom, 0px)); overflow-wrap: anywhere; }
+body .bottomnav { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); height: calc(76px + env(safe-area-inset-bottom, 0px)); align-items: center; z-index: 20; background: white; }
+.bottomnav button { margin: 0; color: #374151; background: transparent; padding: 0; border: 0; box-shadow: none; }
+.bottomnav button.active { color: #123e70; background: #e0efff; font-weight: 750; }
+.record-circle { display: inline-grid; place-items: center; width: 56px; height: 56px; border-radius: 50%; background: #14529c; color: white; }
+body .v2-submit-bar { position: static; display: block; }
+body .v2-submit-bar .row { display: grid; grid-template-columns: 100%; gap: 16px; }
+.v2-submit-bar .row button { width: 100%; margin: 0; white-space: normal; }
+.v2-submit-bar button.primary-submit { min-height: 52px !important; background: #164d96; color: white; }
+.v2-submit-bar button.ghost, button.picker-row { background: #f2f7ff; border: 1px solid #345987; color: #164274; }
+body dialog { max-width: min(92vw, 560px); max-height: 80dvh; border: 0; border-radius: 14px; }
+dialog::backdrop { background: #10233e88; }
+.picker-row { width: 100%; text-align: left; margin-block: 4px; }
+[data-testid=v2-grant] button { margin-block: 16px; }
+.shark-line-row:has(.v2-detail-link) { position: relative; padding-right: 24px; border: 1px solid #ced9e7; border-radius: 12px; }
+.shark-line-row:has(.v2-detail-link)::after { content: '›'; position: absolute; right: 8px; top: 40%; pointer-events: none; }
+.shark-line-row:has(.v2-detail-link):active { background: #d9eaff; }
+.shark-line-row .v2-detail-link { position: static; }
+.v2-detail-link::before { content: ''; position: absolute; inset: 0; }
+.shark-line-body { min-width: 0; overflow-wrap: anywhere; }
+.refresh-control { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+body .row > *, body .shark-card > *, body fieldset { min-width: 0; max-width: 100%; }
+body button[aria-pressed=true] { background: #15447b; color: white; }
+.shark-shell :is(span, div, b, strong, em, time, label, small, button, a, p) { font-size: max(14px, 1em); }
+.shark-shell [style*="font-size: 12px"], .shark-shell [style*="font-size: 13px"] { font-size: 14px !important; }
+.shark-shell .topbar, .shark-shell .shark-hero { isolation: isolate; }
+.shark-shell .shark-editor-line .error { grid-column: 1 / -1; color: #991b1b; }
