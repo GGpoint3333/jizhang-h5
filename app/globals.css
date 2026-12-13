@@ -590,3 +590,6 @@ body button[aria-pressed=true] { background: #15447b; color: white; }
 .shark-shell [style*="font-size: 12px"], .shark-shell [style*="font-size: 13px"] { font-size: 14px !important; }
 .shark-shell .topbar, .shark-shell .shark-hero { isolation: isolate; }
 .shark-shell .shark-editor-line .error { grid-column: 1 / -1; color: #991b1b; }
+.query-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 10px; }
+.query-chips span { background: #e6f1ff; color: #123e70; border-radius: 18px; padding: 6px 12px; max-width: 100%; overflow-wrap: anywhere; }
+.query-confirm { width: 100%; margin-block: 12px; }

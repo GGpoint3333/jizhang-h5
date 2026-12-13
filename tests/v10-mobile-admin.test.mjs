@@ -91,6 +91,9 @@ test('V10: 空库纯前端建项目、授权、过账与移动端脱敏', { time
   await admin.getByTestId('v2-empty-admin-guide').waitFor();
   await admin.getByTestId('screen-admin').waitFor();
   await layout(admin);
+  await click(admin, '创建项目');
+  await admin.getByRole('alert').filter({ hasText: '请填写' }).waitFor();
+  assert.equal(await admin.locator('[data-testid=screen-admin] form:not([novalidate])').count(), 0);
   await admin.getByLabel('项目编码').fill('V10-A');
   await admin.getByLabel('项目名称').fill('V10隔离工程');
   await click(admin, '创建项目');

@@ -20,9 +20,20 @@ export default function QueryConfirmBar({ result, busy, onConfirm, role }) {
     <select style={style} value={value || ''} onChange={e => change(e.target.value)}>
       {Object.entries(choices).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
     </select></label>;
+  const labels = { ...fields, itemNames: '品名', categories: '大类', accountNames: '账户', qtyHundredth: '数量' };
+  const chips = Object.entries(filters).filter(([key, value]) => value && key !== 'docKind').map(([key, value]) =>
+    key === 'zeroSettlement' ? '仅零结算' : (labels[key] || key) + '：' +
+      (Array.isArray(value) ? value.join('、') : key === 'qtyHundredth' ? value / 100 : value));
+  if (period.dateFrom || period.dateTo) chips.push('期间：' + (period.dateFrom || '待填') + ' 至 ' + (period.dateTo || '待填'));
+  if (intent.limit) chips.push('最多 ' + intent.limit + ' 条');
+  if (intent.sort.by) chips.push(({ date: '日期', quantity: '数量', amount: '金额' })[intent.sort.by] + (intent.sort.order === 'asc' ? '升序' : '降序'));
+  if (intent.groupBy && intent.groupBy !== 'none') chips.push('分组：' + ({ category: '大类', date: '日期', month: '月份', recipient: '签收人', supplier: '供应商', spec: '规格', kind: '单据类型' })[intent.groupBy]);
   return <div>
     <p>{result.question} · {metrics[intent.metric]} · {filters.docKind && kinds[filters.docKind]}</p>
     {(!result.needsInput || intent.requiresFilter) && <>
+      <div className="query-chips">{chips.map(chip => <span key={chip}>{chip}</span>)}</div>
+      <details open={result.requiresFilter || result.intent.requiresFilter || undefined}>
+        <summary>修改更多条件</summary>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 6 }}>
         {result.intent.filters.qtyHundredth != null && <label>数量<input style={style} type="number" step="0.01"
           defaultValue={result.intent.filters.qtyHundredth / 100} onChange={e => update({ qtyHundredth: e.target.value ? Math.round(e.target.valueAsNumber * 100) : undefined })} /></label>}
@@ -57,8 +68,9 @@ export default function QueryConfirmBar({ result, busy, onConfirm, role }) {
       {intent.intentType !== 'cashSummary' && ['finance','owner'].includes(role) && <label>
         <input type="checkbox" checked={!!filters.zeroSettlement} onChange={e => update({ zeroSettlement: e.target.checked })} />仅结算金额为零
       </label>}
+      </details>
       {invalid && <p>请补齐起止日期，结束日期不能早于开始日期。</p>}
-      <button type="button" disabled={busy || invalid || emptyFilter} onClick={() => onConfirm(intent)}>确认查询</button>
+      <button type="button" className="query-confirm" data-reason={busy ? "查询中…" : "请先补齐查询条件"} disabled={busy || invalid || emptyFilter} onClick={() => onConfirm(intent)}>{busy ? '查询中…' : '确认查询'}</button>
     </>}
   </div>;
 }
