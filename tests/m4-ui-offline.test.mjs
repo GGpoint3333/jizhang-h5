@@ -436,6 +436,23 @@ test('A06 + G1 全 5 屏 × 7 态 (24+ 格) Playwright 校验与 500x881 截图�
   await shot(s1ClarifyPg, 'screen1-clarify');
   await s1ClarifyPg.close();
 
+  const entry = await finCtx.newPage();
+  await entry.goto(`${baseUrl}/v2`);
+  await entry.getByRole('button', { name: '① 入口' }).click();
+  for (const width of [360, 390]) {
+    await entry.setViewportSize({ width, height: 820 });
+    await entry.getByLabel('入口快捷提问').fill('电表花了多少钱');
+    await entry.getByRole('button', { name: '入口查询' }).click();
+    const card = entry.getByTestId('v2-query-answer').first();
+    await card.getByText(/未按物料分摊/).waitFor();
+    await card.getByLabel('规格').fill('无匹配规格');
+    await card.getByRole('button', { name: '确认查询' }).click();
+    await card.getByText('当前条件下未查到相关记录').waitFor();
+    assert.equal(await entry.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    assert.equal(await card.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+  }
+  await entry.close();
+
   // Screen 1 Denied: live revoke mid-session (A06) -> refresh / query returns 403 revoked state
   const revPg = await revocableCtx.newPage();
   await revPg.goto(`${baseUrl}/v2`);

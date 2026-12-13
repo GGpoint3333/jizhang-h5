@@ -614,3 +614,41 @@ test('P3-1 相对日期由服务器覆盖，036 允许老板写模型日志', (t
     assert.deepEqual([period.dateFrom, period.dateTo], [start, end]);
   }
 });
+
+test('P3-2 查询按正式成本、期间现金、截止日往来分别计算，管理角色无法反查金额', async t => {
+  const { db, admin, projects, accountId, manager } = fixture(t);
+  const projectId = projects[2];
+  const conversationId = randomUUID();
+  const base = { projectId, conversationId };
+  const pay = (kind, amountCent, payDate, extra = {}) => requestAndApprove(db, admin,
+    { projectId, accountId, payDate, reason: '测试款项', kind, amountCent, requestKey: randomUUID(), ...extra });
+  pay('income', 27000000, '2025-01-01');
+  pay('prepay', 500000, '2025-01-02', { contractTotalCent: 800000, itemSummary: '大门' });
+  const bond = pay('counterparty_out', 4368000, '2025-01-02', { accountId: undefined, lotKind: 'bond_out',
+    counterparty: '保证金方', agentPayer: '代付方', dueDate: '2026-01-01', repayTo: '项目方' });
+  assert.equal(bond.cashLineIds.length, 0);
+  const agent = counterpartyBalances(db, admin, projectId).lots.find(l => l.direction === 'payable');
+  pay('agent_repay', 10000, '2025-01-03', { lotId: agent.id });
+  for (const [item, amount] of [['电表', 100], ['电表箱', 200]]) {
+    approveDraft(db, admin, projectId, accountId, { item, amount, paid: null });
+  }
+  const { intent } = await queryText(db, admin, { ...base, text: '电表成本' });
+  const run = (intentType, metric, filters = {}, patch = {}, who = admin) => queryConfirm(db, who,
+    { ...base, intent: { ...intent, intentType, metric, filters: { ...intent.filters, itemKeyword: null, ...filters }, ...patch } });
+  assert.equal(run('aggregate', 'totalCost').summary.costCent, 300);
+  assert.equal(run('rank', 'totalCost', {}, { limit: 1 }).rows[0].valueCent, 200);
+  assert.equal(run('reconcile', 'reconcileDiff').checkedCount, 2);
+  assert.equal(run('items', 'lineList', { docKind: 'prepay' }).rows[0].contractGapCent, 300000);
+  assert.equal(run('items', 'lineList', { docKind: 'counterparty_out' }).rows[0].principalCent, 4368000);
+  assert.equal(run('items', 'lineList', { zeroSettlement: true }).status, 'empty');
+  const cash = run('cashSummary', 'netCash', {}, { period: { kind: 'range', relativePreset: 'none',
+    dateFrom: '2025-01-02', dateTo: '2025-01-02' } });
+  assert.equal(cash.periodFlow.periodNetCashCent, -500000);
+  assert.equal(cash.closingBalances.totalCashBalanceCent, 26500000);
+  assert.equal(cash.closingBalances.prepayUnappliedCent, 500000);
+  assert.equal(cash.closingBalances.agentPayableOutstandingCent, 4368000);
+  assert.equal(run('cashSummary', 'netCash').closingBalances.agentPayableOutstandingCent, 4358000);
+  assert.equal(run('items', 'lineList', { docKind: 'income' }, {}, manager).status, 'missing');
+  assert.doesNotMatch(JSON.stringify(run('items', 'lineList', {}, {}, manager)), /Cent"|Milli"|isZeroMemo"/);
+  assert.throws(() => run('items', 'lineList', { zeroSettlement: true }, {}, manager), /DENIED/);
+});

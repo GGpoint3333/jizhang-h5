@@ -4,6 +4,7 @@ import { lineCost, lineCostMilli, money, money4, units } from '../../lib/money.m
 import { adjustmentLabels, counterpartyLotLabels } from '../../lib/v2-labels.mjs';
 import { purchaseQuantity } from '../../lib/v2-quantity.mjs';
 import { api, TopBar, useSession } from '../../components/shared';
+import QueryTemplateCard from './_components/QueryTemplateCard';
 import MoneyInput from '../../components/MoneyInput';
 import ExcelImportPanel from './_components/ExcelImportPanel';
 import AdminPanel from './_components/AdminPanel';
@@ -1393,15 +1394,16 @@ export default function V2Page() {
     if (!entryQueryInput.trim() || !projectId) return;
     conversationRef.current ??= crypto.randomUUID();
     const sentCtx = ctxTokenRef.current;
+    const seq = ++querySeq.current;
     try {
       const result = await call('queryText', { projectId, conversationId: conversationRef.current, text: entryQueryInput });
-      if (ctxTokenRef.current !== sentCtx) return;
+      if (ctxTokenRef.current !== sentCtx || seq !== querySeq.current) return;
       if (result.status === 'projectSelectionRequired') {
         setEntryClarify(result.question);
       } else {
         setEntryClarify('');
         setQueryAnswers((a) => [{ id: crypto.randomUUID(), text: entryQueryInput, result }, ...a]);
-        setActiveScreen('5');
+        setEntryQueryInput('');
       }
     } catch {}
   };
@@ -1480,6 +1482,10 @@ export default function V2Page() {
   if (!loaded) return <p>正在加载账号…</p>;
   if (!user) return <p>请先登录，再打开 v2。</p>;
   const control = { width: '100%', minWidth: 0, minHeight: 40, fontSize: 16, padding: '8px 10px', marginBottom: 4, boxSizing: 'border-box' };
+  const answers = queryAnswers.map(({ id, text, result }) => (
+    <QueryTemplateCard key={id} text={text} result={result} role={role} busy={busy}
+      onConfirm={(intent) => confirmQuery(id, intent)} />
+  ));
   const show = (s) => screen === 'all' || screen === s;
 
   const formatExpectedRemaining = (c) => {
@@ -1601,6 +1607,7 @@ export default function V2Page() {
               {screen === '1' ? '查询当前项目' : '同步'}
             </button>
           </div>
+          {screen === '1' && answers}
           {entryClarify && (
             <p data-testid="v2-s1-clarify" role="status" className="shark-banner-clarify">
               {entryClarify}
@@ -2401,45 +2408,7 @@ export default function V2Page() {
               <input aria-label="查账问题" value={queryInput} onChange={(e) => setQueryInput(e.target.value)} placeholder="如：电表成本？那进货价呢？" />
               <button type="button" onClick={ask} disabled={busy || !queryInput.trim() || !projectId}>提问查账</button>
             </div>
-            {queryAnswers.map(({ id, text, result }) => (
-              <article key={id} data-testid="v2-query-answer" style={{ overflowWrap: 'anywhere', borderTop: '1px solid #e2e8f0', paddingTop: 6, marginTop: 6 }}>
-                <p style={{ margin: '2px 0' }}>问：{text} {result.periodLabel ? `（统计期间：${result.periodLabel}）` : ''}</p>
-                {result.status === 'confirmRequired' ? (
-                  <div>
-                    <p>{result.question} {result.item || (result.needsInput ? '' : '当前项目')}</p>
-                    <p>{({ cost: '成本', costAndCash: '成本和现金流出', buyUnit: '进货单价', settleUnit: '结算参考',
-                      quantity: '数量', ownPaid: '本单实付', lineList: '明细' })[result.metric] || '查询条件'}</p>
-                    {!result.needsInput && <button type="button" disabled={busy} onClick={() => confirmQuery(id, result.intent)}>确认查询</button>}
-                  </div>
-                ) : ['needItem', 'needMetric', 'needDateClarification', 'projectSelectionRequired'].includes(result.status) ? (
-                  <p>{result.question}</p>
-                ) : ['missing', 'empty'].includes(result.status) ? (
-                  <p>未查到 {result.item || ''}</p>
-                ) : result.metric === 'costAndCash' && role !== 'manager' ? (
-                  <p>新增成本 {yuan(result.costCent)} 元 · 现金流出 {yuan(result.cashOutflowCent)} 元</p>
-                ) : (
-                  <>
-                    <p>品名 {result.item}{role !== 'manager' && <> · 指标 {result.metric === 'buyUnit' ? '进货单价' : result.metric === 'settleUnit' ? '结算参考' : result.metric === 'ownPaid' ? '本单实付' : result.metric === 'quantity' ? '数量' : result.metric === 'lineList' ? '明细' : '行成本'}</>}</p>
-                    {result.rows?.map((r, j) => (
-                      <p key={j}>
-                        {r.businessNo} · {r.item} {r.quantity}{r.unit}
-                        {role !== 'manager' && result.metric === 'buyUnit' && 'buyUnitCent' in r && <span> · 进货单价 {r.buyUnitMilli != null ? money4(r.buyUnitMilli) + ' 元' : r.buyUnitCent == null ? '未知' : yuan(r.buyUnitCent) + ' 元'}</span>}
-                        {role !== 'manager' && result.metric === 'settleUnit' && 'settlementReferenceCent' in r && <span> · 参考额 {r.settlementReferenceCent == null ? '未知' : yuan(r.settlementReferenceCent) + ' 元'}</span>}
-                        {role !== 'manager' && result.metric === 'cost' && 'costCent' in r && <span> · 行成本 {yuan(r.costCent)} 元</span>}
-                        {role !== 'manager' && r.paymentAllocation === 'unallocated' && <span> · 行实付未分摊</span>}
-                      </p>
-                    ))}
-                    {role !== 'manager' && result.documents?.filter((d) => 'paidCent' in d || d.settlementReferenceCent != null).map((d) => (
-                      <p key={d.draftId}>
-                        整单 {d.businessNo} 本单实付 <Amount cents={d.paidCent} />
-                        {d.settlementReferenceCent != null && <span> · 整单结算参考 {yuan(d.settlementReferenceCent)} 元</span>}
-                      </p>
-                    ))}
-                    {role !== 'manager' && result.note && <p>{result.note}</p>}
-                  </>
-                )}
-              </article>
-            ))}
+            {answers}
             {canApprove && counterparty?.projectId === projectId && <details className="shark-card">
               <summary>往来余额 · 应收 {yuan(counterparty.receivableCent)} 元 · 代付应付 {yuan(counterparty.agentPayableCent)} 元</summary>
               <p>项目成本 <Amount cents={counterparty.costCent} /> · 结算参考总额 <Amount cents={counterparty.settlementReferenceCent} />
