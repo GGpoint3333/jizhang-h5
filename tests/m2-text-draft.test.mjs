@@ -903,3 +903,46 @@ test('UAT 列表优先展示万分元单价，旧分值和未知保留', async (
     }
   } finally { await page.close(); }
 });
+
+test('08 R02 未归属备注显式确认后按原动作保存或提审，页脚展示实际构建号', async () => {
+  const { readFileSync } = await import('node:fs');
+  const build = readFileSync(ROOT + '/.next/BUILD_ID', 'utf8').trim();
+  for (const [button, action, suffix] of [['确认并提交审批','createAndSubmit','提交'],['仅保存草稿','create','保存']]) {
+    const page = await siteCtx.newPage();
+    try {
+      await page.goto(baseUrl + '/v2?screen=2');
+      assert.equal(await page.getByTestId('build-id').innerText({ timeout: 6000 }), 'BUILD_ID ' + build);
+      await page.route('**/api/v2', async route => {
+        if (route.request().postDataJSON()?.action !== 'extract') return route.continue();
+        const response = await route.fetch();
+        const data = await response.json();
+        await route.fulfill({ response, json: { ...data, unassigned: ['合成备注'],
+          question: { field: 'items', text: '存在未归属的原话片段，请核对明细。' } } });
+      });
+      await page.getByLabel('原话证据').fill('买合成' + suffix + '管件1个12元');
+      await page.getByRole('button', { name: '从文字提取候选' }).click();
+      await page.getByTestId('record-origin').waitFor({ timeout: 6000 });
+      await page.getByRole('button', { name: button }).click();
+      await page.getByTestId('fragment-warning').waitFor({ timeout: 4000 });
+      const posted = page.waitForResponse(r => r.url().endsWith('/api/v2') && r.request().postDataJSON()?.action === action,
+        { timeout: 6000 });
+      await page.getByRole('button', { name: '忽略未归属备注继续' + suffix }).click({ timeout: 4000 });
+      const reply = await posted;
+      const data = await reply.json();
+      assert.equal(reply.ok(), true, JSON.stringify(data));
+      assert.equal(data.status, action === 'create' ? 'editing' : 'pending');
+    } finally { await page.close(); }
+  }
+});
+
+test('08 资金登记展示基础规则来源和招标保证金分类', async () => {
+  const page = await ownerCtx.newPage();
+  try {
+    await page.goto(baseUrl + '/v2?screen=2');
+    await page.getByLabel('原话证据').fill('缴纳招标保证金500元');
+    await page.getByRole('button', { name: '从文字提取候选' }).click();
+    await page.getByTestId('adjustment-origin').filter({ hasText: '基础规则' }).waitFor({ timeout: 6000 });
+    assert.equal(await page.getByLabel('登记类型').inputValue(), 'counterparty_out');
+    assert.equal(await page.locator('option[value="bond_out"]:checked').count(), 1);
+  } finally { await page.close(); }
+});

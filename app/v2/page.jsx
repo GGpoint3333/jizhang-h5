@@ -157,6 +157,7 @@ export default function V2Page() {
   const querySeq = useRef(0);
   const [queryBusy, setQueryBusy] = useState(false);
   const [recordOrigin, setRecordOrigin] = useState('');
+  const [adjustmentOrigin, setAdjustmentOrigin] = useState('');
   const [invoices, setInvoices] = useState([]);
   const [invoiceForm, setInvoiceForm] = useState({ internalNo: '', company: '', invoiceDate: localToday(), billedCent: null });
   const [attachmentDocId, setAttachmentDocId] = useState(0);
@@ -177,6 +178,8 @@ export default function V2Page() {
   const [busy, setBusy] = useState(false);
   const [showValidation, setShowValidation] = useState(false);
   const [question, setQuestion] = useState(null);
+  const [fragmentAction, setFragmentAction] = useState(null);
+  const hasFragments = question?.field === 'items' && question.reason !== 'zeroMemo' && question.text?.startsWith('存在未归属');
   const [priceConflicts, setPriceConflicts] = useState([]);
   const [inferredPrice, setInferredPrice] = useState(false);
   const [prepaySuggestion, setPrepaySuggestion] = useState(null);
@@ -279,6 +282,7 @@ export default function V2Page() {
     setPending([]);
     setPendingLoaded(false);
     setAdjustments([]);
+    setAdjustmentOrigin('');
     setAdjForm(blankAdjustment());
     setPrepayUndoPending([]);
     setOldDocs([]);
@@ -871,18 +875,22 @@ export default function V2Page() {
     setError('');
   };
 
-  const create = async (submitTogether = false) => {
+  const create = async (submitTogether = false, ignoreFragments = false) => {
     if (submitLock.current) return setError('正在保存，请稍候。');
     setShowValidation(true);
     if (!projectId || candidate.projectId !== projectId) return setError('项目已切换，请重新提取并核对。');
     if (priceConflicts.length) return setError('请先选择冲突金额的计价方式。');
     if (['projectId', 'direction'].includes(question?.field)) return setError(question.text || '请先确认项目和业务方向。');
+    if (hasFragments && !ignoreFragments) {
+      setFragmentAction({ question, submitTogether });
+      return;
+    }
     if (lineError) {
       const field = Object.keys(fieldErrors)[0];
       return setError('无法保存，请检查' + field + '。详细原因见提交按钮上方。');
     }
     if (candidate.costCent == null) return setError('请补齐每项成本并核对合计。');
-    if (question?.field === 'items' && question.reason !== 'zeroMemo') {
+    if (question?.field === 'items' && question.reason !== 'zeroMemo' && !(hasFragments && ignoreFragments)) {
       return setError(question.text || '请先核对全部明细。');
     }
     if (candidate.prepay && !canApprove) {
@@ -1106,7 +1114,8 @@ export default function V2Page() {
       const current = () => shouldAcceptCtxResponse(ctxTokenRef.current, r.ctxToken) &&
         seq === extractSeq.current && scopeRef.current.projectId === pid && scopeRef.current.userId === uid;
       if (!current()) return;
-      setRecordOrigin((r.parseSource === 'l1_model' ? 'AI 解析' : '基础规则') + (r.fallbackReason ? ' · ' + r.fallbackReason : ''));
+      const origin = (r.parseSource === 'l1_model' ? 'AI 解析' : '基础规则') + (r.fallbackReason ? ' · ' + r.fallbackReason : '');
+      setRecordOrigin(r.adjustment ? '' : origin);
       setPriceConflicts([]);
       setInferredPrice(false);
       setPrepaySuggestion(null);
@@ -1118,6 +1127,7 @@ export default function V2Page() {
       }
       if (r.permissionBlocked || r.adjustment) {
         if (r.adjustment && !keepDraft) {
+          setAdjustmentOrigin(origin);
           const channel = r.adjustment.channel;
           const matches = channel ? project.accounts.filter((account) => account.name === channel) : [];
           setAdjForm({ ...blankAdjustment(r.adjustment.kind), ...r.adjustment,
@@ -1392,6 +1402,7 @@ export default function V2Page() {
         ...(settlingCounterparty ? { lotId: adjForm.lotId } : {}),
         requestKey: crypto.randomUUID(),
       });
+      setAdjustmentOrigin('');
       setAdjForm((f) => ({ ...blankAdjustment(f.kind), accountId: f.accountId, payDate: f.payDate }));
       setSyncKey((k) => k + 1);
       await refresh();
@@ -2091,6 +2102,15 @@ export default function V2Page() {
                 <li key={field}>{field}：{reason}</li>
               ))}</ul>
             )}
+            {!draft && hasFragments && fragmentAction?.question === question && (
+              <div role="alert" className="shark-banner-error" data-testid="fragment-warning">
+                <p>{question.text} 请核对数量和金额，只有确定是备注时才可忽略。</p>
+                <button type="button" disabled={busy || lineError || candidate.costCent == null}
+                  onClick={() => create(fragmentAction.submitTogether, true)}>
+                  {fragmentAction.submitTogether ? '忽略未归属备注继续提交' : '忽略未归属备注继续保存'}
+                </button>
+              </div>
+            )}
             <div className="shark-total-bar v2-submit-bar">
               <div>
                 <small>明细成本合计</small>
@@ -2222,6 +2242,7 @@ export default function V2Page() {
 
           <section data-testid="v2-adjustments" style={{ marginTop: 10 }}>
             <h2>预付 / 独立付款 / 退款与调整单</h2>
+            {adjustmentOrigin && <p data-testid="adjustment-origin" role="status">{adjustmentOrigin}</p>}
             {role === 'finance' && <div className="row">
               <textarea aria-label="资金登记原话" value={sourceText} maxLength={2000} style={control}
                 onChange={(event) => { extractSeq.current++; setSourceText(event.target.value); }} />
@@ -2238,6 +2259,7 @@ export default function V2Page() {
                 style={control}
                 value={adjForm.kind}
                 onChange={(e) => {
+                  setAdjustmentOrigin('');
                   const nextKind = e.target.value;
                   setAdjForm((f) => ({ ...f, kind: nextKind, payee: '', sourceCashLineId: 0, targetEventId: 0,
                     lotId: 0, contractTotalCent: null, itemSummary: '', agentPayer: '' }));
@@ -2580,6 +2602,7 @@ export default function V2Page() {
       )}
 
       {projectId > 0 && <p><a href={`/api/v2/export?${new URLSearchParams({ projectId, ...Object.fromEntries(Object.entries(filters).filter(([key]) => key !== 'sortByAmount')) })}`}>导出当前授权项目的明细 CSV</a></p>}
+      <footer data-testid="build-id"><small>BUILD_ID {process.env.NEXT_PUBLIC_BUILD_ID}</small></footer>
     </main>
   );
 }
