@@ -719,7 +719,7 @@ test('P2-1 Browser E2E: 仅超管看见模型配置，接口拒绝越权和非�
     await panel.getByLabel('Base URL').waitFor();
     assert.equal(await panel.getByLabel('API Key').getAttribute('type'), 'password');
     assert.equal(await panel.getByLabel('超时（毫秒）').getAttribute('max'), '5000');
-    assert.equal(await panel.getByRole('button', { name: '测试已保存配置' }).isDisabled(), true);
+    assert.equal(await panel.getByRole('button', { name: '测试连接' }).isDisabled(), true);
     await panel.getByLabel('Base URL').fill('https://127.0.0.1/v1');
     await panel.getByLabel('模型名称').fill('synthetic');
     await panel.getByLabel('API Key').fill('synthetic-input-only');
@@ -732,6 +732,21 @@ test('P2-1 Browser E2E: 仅超管看见模型配置，接口拒绝越权和非�
     assert.equal(resp.status(), 200);
     assert.equal(resp.headers()['cache-control'], 'no-store');
     assert.equal((await resp.json()).hasKey, false);
+    await page.route('**/api/v2?resource=modelConfig', route => route.fulfill({json:{
+      hasKey:true,enabled:true,providerType:'openai_compatible',endpoint:'https://models.example.com/v1',
+      model:'synthetic',timeoutMs:5000,keyMask:'••••••••',keySource:'environment',
+    }}));
+    await page.reload();
+    await panel.getByText('大模型配置', {exact:true}).click();
+    let probes=0;
+    await page.route('**/api/v2', async route => {
+      if (route.request().postDataJSON()?.action!=='testModelConfig') return route.continue();
+      probes++;
+      return route.fulfill({json:{ok:false,httpStatus:401,latencyMs:37,reason:'HTTP_401_AUTH'}});
+    });
+    await panel.getByRole('button',{name:'测试连接'}).click({timeout:6000});
+    await panel.getByText(/HTTP 401.*37 ms.*HTTP_401_AUTH/).waitFor({timeout:6000});
+    assert.equal(probes,1);
   } finally { await page.close(); }
 });
 
@@ -819,4 +834,72 @@ test('P2-2 财务可以提取资金登记，现场无法把备用金和押金填
   } finally {
     await page.close();
   }
+});
+
+test('UAT R09 从明确零成本原话确认后可直接提审或仅保存', async () => {
+  for (const [button, action, name] of [['确认并提交审批','createAndSubmit','合成拆除围挡'],['仅保存草稿','create','合成样品零件']]) {
+    const page = await siteCtx.newPage();
+    try {
+      await page.goto(`${baseUrl}/v2?screen=2`);
+      await page.getByLabel('原话证据').fill('买' + name + '1个0元');
+      await page.getByRole('button',{ name:'从文字提取候选' }).click();
+      await page.getByTestId('record-origin').filter({hasText:'基础规则'}).waitFor({timeout:6000});
+      await page.getByText('记账大类、结算单价、作业部位与零成本确认',{exact:true}).click();
+      const check = page.getByRole('checkbox',{name:/确认本行为零成本/});
+      await check.check({timeout:5000});
+      const posted = page.waitForResponse(r => r.url().endsWith('/api/v2') && r.request().method()==='POST'
+        && r.request().postDataJSON()?.action===action,{timeout:6000});
+      await page.getByRole('button',{ name:button }).click();
+      const reply = await posted;
+      const data = await reply.json();
+      assert.equal(reply.ok(),true,JSON.stringify(data));
+      assert.equal(data.candidate.costCent,0);
+      assert.equal(data.candidate.isZeroMemo,true);
+      assert.equal(data.status,action==='create'?'editing':'pending');
+    } finally { await page.close(); }
+  }
+});
+
+test('UAT 指定不存在的账户不返回金额，澄清和失败后可连续提问', async () => {
+  const page=await finCtx.newPage();
+  try {
+    await page.goto(`${baseUrl}/v2?screen=5`);
+    const input=page.getByLabel('查账问题');
+    const ask=page.getByRole('button',{name:'提问查账'});
+    const card=page.getByTestId('v2-query-answer').first();
+    for (const [text,expected] of [['查一下微信账户余额','当前项目未找到『微信』账户'],['10月花了多少钱','日期范围不明确'],['2025年10月花了多少钱','请核对查询条件']]) {
+      await input.fill(text);
+      await ask.click();
+      await card.getByText(expected,{exact:false}).first().waitFor({timeout:6000});
+      assert.equal(await ask.isEnabled(),true);
+      if (text.includes('微信')) assert.doesNotMatch(await card.innerText(),/\d+\.\d{2} 元/);
+    }
+    await page.route('**/api/v2',route=>route.fulfill({status:500,json:{error:'INTERNAL'}}),{times:1});
+    await input.fill('查询费用');
+    await ask.click();
+    await page.getByTestId('v2-error').waitFor({timeout:6000});
+    assert.equal(await ask.isEnabled(),true);
+  } finally { await page.close(); }
+});
+
+test('UAT 列表优先展示万分元单价，旧分值和未知保留', async () => {
+  const page=await finCtx.newPage();
+  try {
+    await page.route('**/api/v2**',async route=>{
+      const response=await route.fetch();
+      const reply=await response.json();
+      if (!Array.isArray(reply.items)) return route.fulfill({response});
+      const items=[201984,4330,null,null].map((buyUnitMilli,i)=>({
+        businessNo:'UAT-price-'+i, item:'单价样本'+i, quantity:'1',unit:'件',costCent:100,
+        buyUnitMilli,buyUnitCent:i===2?123:null,projectId,
+      }));
+      await route.fulfill({response,json:{...reply,items}});
+    });
+    await page.goto(`${baseUrl}/v2?screen=5`);
+    for (const [i,label] of ['20.1984 元','0.4330 元','1.23 元','未知'].entries()) {
+      const row=page.locator('.shark-line-row').filter({hasText:'单价样本'+i});
+      await row.waitFor({timeout:6000});
+      assert.ok((await row.textContent()).includes('进货单价 '+label));
+    }
+  } finally { await page.close(); }
 });

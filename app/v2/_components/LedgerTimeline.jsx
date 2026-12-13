@@ -1,5 +1,5 @@
 import { adjustmentLabels } from '../../../lib/v2-labels.mjs';
-import { money } from '../../../lib/money.mjs';
+import { money, money4 } from '../../../lib/money.mjs';
 
 export const metricLabels = {
   items: '全部明细', cost: '累计成本', cash: '现金流出', cashNet: '净现金', ownPaid: '本单实付',
@@ -26,7 +26,7 @@ export default function LedgerTimeline({ facts, documents, cashRecords = [], mas
           {f.spec && <span className="shark-spec-pill">{f.spec}</span>}
           <p>{isCash ? f.businessDate : `${f.quantity}${f.unit}`}{f.supplier && ` · 供应：${f.supplier}`}{f.recipient && ` · 签收：${f.recipient}`}</p>
           <span className="shark-bizno-pill">{f.businessNo}</span>
-          {!maskAmounts && 'buyUnitCent' in f && <span className="shark-narrow"> · 进货单价 <Amount cents={f.buyUnitCent} /></span>}
+          {!maskAmounts && ('buyUnitMilli' in f || 'buyUnitCent' in f) && <span className="shark-narrow"> · 进货单价 {f.buyUnitMilli != null ? money4(f.buyUnitMilli) + ' 元' : <Amount cents={f.buyUnitCent} />}</span>}
           {!maskAmounts && f.paymentAllocation === 'unallocated' && <span className="shark-state-unalloc">行实付未分摊</span>}
         </div>
         {!maskAmounts && 'costCent' in f && <span className="shark-amount shark-narrow">行成本 <Amount cents={f.costCent} /></span>}

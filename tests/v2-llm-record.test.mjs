@@ -127,6 +127,7 @@ function simulatedTransport(record, original) {
       const request = new EventEmitter();
       request.end = (body) => {
         const messages = JSON.parse(body).messages;
+        assert.deepEqual(JSON.parse(body).response_format, { type: 'json_object' });
         assert.equal(JSON.parse(messages.at(-1).content).text, original);
         assert.match(messages[0].content, /dateRelativePreset/);
         const response = Readable.from([Buffer.from(JSON.stringify({
@@ -241,4 +242,58 @@ test('R01–R10 原句通过 SDK 模拟响应验证，核对 6 笔采购和 4 �
   assert.equal(summary.costCent, 2146030);
   const cash = factQuery(db, admin, { projectId, metric: 'cashNet', item: null });
   assert.deepEqual([cash.inflowCent, cash.outflowCent], [7000000, 5685000]);
+});
+
+test('UAT DeepSeek 根路径和 /v1 路径均仅发一次 JSON 请求', async () => {
+  for (const suffix of ['', '/v1']) {
+    const endpoint = 'https://api.deepseek.com' + suffix;
+    const transport = simulatedTransport(purchase,input.text);
+    const connect = transport.connect;
+    let calls=0;
+    transport.connect = (url,options,receive) => {
+      calls++;
+      assert.equal(url, endpoint + '/chat/completions');
+      const req=connect(url,options,receive);
+      const end=req.end;
+      req.end=raw=>{
+        assert.deepEqual(JSON.parse(raw).thinking,{type:'disabled'});
+        end(raw);
+      };
+      return req;
+    };
+    const result=await readLlmRecord({...config,endpoint:endpoint+'/'},input,{transport});
+    assert.equal(result.status,'OK');
+    assert.equal(calls,1);
+  }
+});
+
+test('UAT 账户筛选在入口和确认处均生效，缺失与歧义不回退总余额',async t=>{
+  const { queryText,queryConfirm }=await import('../lib/v2-query.mjs');
+  const db=openDb(':memory:');
+  t.after(()=>db.close());
+  initSchema(db);
+  applyMigrations(db);
+  const admin={id:bootstrapAdmin(db,{loginSubject:'uat-accounts',displayName:'测试主管',password:randomUUID()}),role:'admin'};
+  const projectId=adminCreateProject(db,admin,{code:'uat',name:'合成项目'}).projectId;
+  for(const [name,amountCent] of [['公司基本户',1500],['中行一户',2000],['中行二户',3000]]) {
+    const accountId=adminCreateAccount(db,admin,{code:name,name,kind:'company'}).accountId;
+    adminLinkAccount(db,admin,{projectId,accountId});
+    requestAndApprove(db,admin,{kind:'income',accountId,amountCent,projectId,payDate:'2025-01-01',reason:'合成收款',requestKey:randomUUID()});
+  }
+  const base={projectId,conversationId:randomUUID()};
+  const ask=text=>queryText(db,admin,{...base,text});
+  const {intent}=await ask('查询公司基本户余额');
+  const selected=queryConfirm(db,admin,{...base,intent});
+  assert.equal(selected.closingBalances.totalCashBalanceCent,1500);
+  assert.equal(selected.closingBalances.accounts.length,1);
+  for(const name of ['微信','中行']) {
+    const direct=await ask(name+'账户余额');
+    const confirmed=queryConfirm(db,admin,{...base,intent:{...intent,filters:{...intent.filters,accountNames:[name]}}});
+    for(const result of [direct,confirmed]){
+      assert.equal(result.status,'empty');
+      assert.match(result.message,/当前可用账户：公司基本户/);
+      assert.equal(result.closingBalances,undefined);
+      assert.equal(result.periodFlow,undefined);
+    }
+  }
 });
