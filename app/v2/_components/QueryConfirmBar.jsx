@@ -22,13 +22,21 @@ export default function QueryConfirmBar({ result, busy, onConfirm, role }) {
     <p>{result.question} · {metrics[intent.metric]} · {filters.docKind && kinds[filters.docKind]}</p>
     {!result.needsInput && <>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 6 }}>
+        {result.intent.filters.qtyHundredth != null && <label>数量<input style={style} type="number" step="0.01"
+          defaultValue={result.intent.filters.qtyHundredth / 100} onChange={e => update({ qtyHundredth: e.target.value ? Math.round(e.target.valueAsNumber * 100) : undefined })} /></label>}
+        {['itemNames','categories'].map(key => result.intent.filters[key] && <label key={key}>
+          {key === 'itemNames' ? '精确品名' : '指定大类'}（顿号分隔）
+          <input style={style} defaultValue={result.intent.filters[key].join('、')} onChange={e => {
+            const values = e.target.value.split('、').map(v => v.trim()).filter(Boolean);
+            update({ [key]: values.length ? values : undefined });
+          }} /></label>)}
         {intent.intentType !== 'cashSummary' && Object.entries(fields).map(([key, label]) =>
           <label key={key}>{label}<input style={style} value={filters[key] || ''} maxLength={key === 'businessNo' ? 64 : 100}
             onChange={e => update({ [key]: e.target.value || null })} /></label>)}
         {intent.intentType !== 'cashSummary' && option('kind', '单据类型', { '': '全部', ...(['finance','owner'].includes(role) ? kinds : { purchase: '采购', reimbursement: '报销' }) },
           filters.docKind, value => update({ docKind: value || null }))}
         {['aggregate','rank'].includes(intent.intentType) && option('group', '分组',
-          { none: '不分组', category: '大类', month: '月份', recipient: '签收人', supplier: '供应商', spec: '规格', kind: '单据类型' },
+          { none: '不分组', category: '大类', date: '日期', month: '月份', recipient: '签收人', supplier: '供应商', spec: '规格', kind: '单据类型' },
           intent.groupBy, groupBy => setIntent({ ...intent, groupBy }))}
         {['items','rank'].includes(intent.intentType) && <>
           {option('sort', '排序', { '': '默认', date: '日期', quantity: '数量', ...(role !== 'manager' && { amount: '金额' }) },
